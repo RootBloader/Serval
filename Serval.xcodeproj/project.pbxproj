@@ -1,0 +1,732 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		1F86A77C098AABCD0910E001 /* NOTICE in Resources */ = {isa = PBXBuildFile; fileRef = 1F86A77C098AABCD0910F001 /* NOTICE */; };
+		1F86A77C098AABCD0910E000 /* LICENSE in Resources */ = {isa = PBXBuildFile; fileRef = 1F86A77C098AABCD0910F000 /* LICENSE */; };
+		0B8992076206377C307678B7 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73CD2629EA710B9DB4ED2685 /* main.swift */; };
+		12D612259DD61519AF498938 /* CrateDriveTree.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3646B94670D26073E898E6FB /* CrateDriveTree.swift */; };
+		3474045A293779DF9A849749 /* WiFiFastlaneProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = A73C0FCB87C3FCD36326DBEF /* WiFiFastlaneProtocol.swift */; };
+		4AB41B07243AB8DA0F38FCA8 /* Cocoa.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 66DD6AFF88C3FB1ED5DF0BF0 /* Cocoa.framework */; };
+		577B427E0786150355819E7F /* ServalWiFiFastlaneHelper in Embed WiFi Fastlane Helper */ = {isa = PBXBuildFile; fileRef = E93D08CC7673D5BB8423040A /* ServalWiFiFastlaneHelper */; };
+		5E4A11002E1C0001000000A1 /* MoonlightCore in Frameworks */ = {isa = PBXBuildFile; productRef = 5E4A11002E1C0002000000A2 /* MoonlightCore */; };
+		5F7D95D0E4F9B222E7996F2E /* ExtensionLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 99CFFE25FFE5161B8C39165E /* ExtensionLog.swift */; };
+		63AE266A232F1E5FD6C3513D /* CrateDriveLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B0270EE844D3F1D6197522E /* CrateDriveLink.swift */; };
+		6EB76B07C33E3AF2270B8994 /* com.rootbloader.serval.WiFiFastlane.plist in Embed WiFi Fastlane Daemon plist */ = {isa = PBXBuildFile; fileRef = 619306C0461D05FC02211073 /* com.rootbloader.serval.WiFiFastlane.plist */; };
+		714675403E0347086A8CB4F3 /* CrateDriveWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = B96C176758016C452D953B3B /* CrateDriveWire.swift */; };
+		80380FBA864C60EC7AA5FC9D /* CrateDrive.appex in Embed Crate Drive */ = {isa = PBXBuildFile; fileRef = 2FC0E53AA6741D0D200ADB9D /* CrateDrive.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		C3CBAC7899457EC5580C802A /* Cocoa.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 66DD6AFF88C3FB1ED5DF0BF0 /* Cocoa.framework */; };
+		F2A7A53A76FC1C3165785EB6 /* CrateDriveFileSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = D24301AC5EFAB2293AA78ED6 /* CrateDriveFileSystem.swift */; };
+		F43C4A391D4F0B7D9EE8E08D /* CrateDriveWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = B96C176758016C452D953B3B /* CrateDriveWire.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		4BE235E74266A0035F469C5A /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 5E4A11002E1C000C000000AC /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 03BE1B42BDB3F23C1F329421;
+			remoteInfo = CrateDrive;
+		};
+		D4488B76D98FF26B4ECC2375 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 5E4A11002E1C000C000000AC /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 47D274080B02A4DDEDCE15CE;
+			remoteInfo = ServalWiFiFastlaneHelper;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		284F2AC413AE8BF06BAACF78 /* Embed Crate Drive */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "$(EXTENSIONS_FOLDER_PATH)";
+			dstSubfolderSpec = 16;
+			files = (
+				80380FBA864C60EC7AA5FC9D /* CrateDrive.appex in Embed Crate Drive */,
+			);
+			name = "Embed Crate Drive";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CC980618771DA00EE709A121 /* Embed WiFi Fastlane Helper */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 6;
+			files = (
+				577B427E0786150355819E7F /* ServalWiFiFastlaneHelper in Embed WiFi Fastlane Helper */,
+			);
+			name = "Embed WiFi Fastlane Helper";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F5BF0C9B79B49B81679014C7 /* Embed WiFi Fastlane Daemon plist */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = Contents/Library/LaunchDaemons;
+			dstSubfolderSpec = 1;
+			files = (
+				6EB76B07C33E3AF2270B8994 /* com.rootbloader.serval.WiFiFastlane.plist in Embed WiFi Fastlane Daemon plist */,
+			);
+			name = "Embed WiFi Fastlane Daemon plist";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		1F86A77C098AABCD0910F001 /* NOTICE */ = {isa = PBXFileReference; lastKnownFileType = text; path = NOTICE; sourceTree = "<group>"; };
+		1F86A77C098AABCD0910F000 /* LICENSE */ = {isa = PBXFileReference; lastKnownFileType = text; path = LICENSE; sourceTree = "<group>"; };
+		100BC97F678B8B0BA80EE8DD /* CrateDrive.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = CrateDrive.entitlements; sourceTree = "<group>"; };
+		2FC0E53AA6741D0D200ADB9D /* CrateDrive.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.extensionkit-extension"; includeInIndex = 0; path = CrateDrive.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		3646B94670D26073E898E6FB /* CrateDriveTree.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CrateDriveTree.swift; sourceTree = "<group>"; };
+		4B0270EE844D3F1D6197522E /* CrateDriveLink.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CrateDriveLink.swift; sourceTree = "<group>"; };
+		5E4A11002E1C0003000000A3 /* Serval.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Serval.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		619306C0461D05FC02211073 /* com.rootbloader.serval.WiFiFastlane.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = com.rootbloader.serval.WiFiFastlane.plist; sourceTree = "<group>"; };
+		66DD6AFF88C3FB1ED5DF0BF0 /* Cocoa.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Cocoa.framework; path = Platforms/MacOSX.platform/Developer/SDKs/MacOSX26.0.sdk/System/Library/Frameworks/Cocoa.framework; sourceTree = DEVELOPER_DIR; };
+		73CD2629EA710B9DB4ED2685 /* main.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
+		99CFFE25FFE5161B8C39165E /* ExtensionLog.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ExtensionLog.swift; sourceTree = "<group>"; };
+		A73C0FCB87C3FCD36326DBEF /* WiFiFastlaneProtocol.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = WiFiFastlaneProtocol.swift; path = ../Serval/Extensions/WiFiFastlaneProtocol.swift; sourceTree = "<group>"; };
+		B96C176758016C452D953B3B /* CrateDriveWire.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CrateDriveWire.swift; sourceTree = "<group>"; };
+		C7A603DA74F7D828B20ECDBE /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		D24301AC5EFAB2293AA78ED6 /* CrateDriveFileSystem.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CrateDriveFileSystem.swift; sourceTree = "<group>"; };
+		E93D08CC7673D5BB8423040A /* ServalWiFiFastlaneHelper */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = text; path = ServalWiFiFastlaneHelper; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		5E4A11002E1C0014000000B4 /* Exceptions for "Serval" folder in "Serval" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 5E4A11002E1C0008000000A8 /* Serval */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		5E4A11002E1C0004000000A4 /* Serval */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				5E4A11002E1C0014000000B4 /* Exceptions for "Serval" folder in "Serval" target */,
+			);
+			path = Serval;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		0B14E8F46FB3ECDE7B2A1FFD /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C3CBAC7899457EC5580C802A /* Cocoa.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5E4A11002E1C0005000000A5 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5E4A11002E1C0001000000A1 /* MoonlightCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D3C13F26488EB4F6D48F1C85 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4AB41B07243AB8DA0F38FCA8 /* Cocoa.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		5E4A11002E1C0006000000A6 = {
+			isa = PBXGroup;
+			children = (
+				5E4A11002E1C0004000000A4 /* Serval */,
+				5E4A11002E1C0007000000A7 /* Products */,
+				1F86A77C098AABCD0910F001 /* NOTICE */,
+				1F86A77C098AABCD0910F000 /* LICENSE */,
+				68F7A5AF4CF21868F2EE5F29 /* Frameworks */,
+				82B7BBEB24CEE1D614B60B40 /* WiFiFastlaneHelper */,
+				C4F33EB807AD61428EBDE5DF /* CrateDrive */,
+			);
+			sourceTree = "<group>";
+		};
+		5E4A11002E1C0007000000A7 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				5E4A11002E1C0003000000A3 /* Serval.app */,
+				E93D08CC7673D5BB8423040A /* ServalWiFiFastlaneHelper */,
+				2FC0E53AA6741D0D200ADB9D /* CrateDrive.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		68F7A5AF4CF21868F2EE5F29 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				A0E6B0985438FEECE290D1CA /* OS X */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		82B7BBEB24CEE1D614B60B40 /* WiFiFastlaneHelper */ = {
+			isa = PBXGroup;
+			children = (
+				73CD2629EA710B9DB4ED2685 /* main.swift */,
+				A73C0FCB87C3FCD36326DBEF /* WiFiFastlaneProtocol.swift */,
+				619306C0461D05FC02211073 /* com.rootbloader.serval.WiFiFastlane.plist */,
+			);
+			path = WiFiFastlaneHelper;
+			sourceTree = "<group>";
+		};
+		A0E6B0985438FEECE290D1CA /* OS X */ = {
+			isa = PBXGroup;
+			children = (
+				66DD6AFF88C3FB1ED5DF0BF0 /* Cocoa.framework */,
+			);
+			name = "OS X";
+			sourceTree = "<group>";
+		};
+		C4F33EB807AD61428EBDE5DF /* CrateDrive */ = {
+			isa = PBXGroup;
+			children = (
+				B96C176758016C452D953B3B /* CrateDriveWire.swift */,
+				D24301AC5EFAB2293AA78ED6 /* CrateDriveFileSystem.swift */,
+				3646B94670D26073E898E6FB /* CrateDriveTree.swift */,
+				4B0270EE844D3F1D6197522E /* CrateDriveLink.swift */,
+				C7A603DA74F7D828B20ECDBE /* Info.plist */,
+				100BC97F678B8B0BA80EE8DD /* CrateDrive.entitlements */,
+				99CFFE25FFE5161B8C39165E /* ExtensionLog.swift */,
+			);
+			name = CrateDrive;
+			path = CrateDrive;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		03BE1B42BDB3F23C1F329421 /* CrateDrive */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 1F558CA91771B6651185CF57 /* Build configuration list for PBXNativeTarget "CrateDrive" */;
+			buildPhases = (
+				48B13A8852059BCFE75EFDA6 /* Sources */,
+				0B14E8F46FB3ECDE7B2A1FFD /* Frameworks */,
+				55766B18315A22838D9CE5B7 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = CrateDrive;
+			productName = CrateDrive;
+			productReference = 2FC0E53AA6741D0D200ADB9D /* CrateDrive.appex */;
+			productType = "com.apple.product-type.extensionkit-extension";
+		};
+		47D274080B02A4DDEDCE15CE /* ServalWiFiFastlaneHelper */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 3AAD63F95C548ED521521506 /* Build configuration list for PBXNativeTarget "ServalWiFiFastlaneHelper" */;
+			buildPhases = (
+				A0D4E975E0475F9671978D1D /* Sources */,
+				D3C13F26488EB4F6D48F1C85 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = ServalWiFiFastlaneHelper;
+			productName = ServalWiFiFastlaneHelper;
+			productReference = E93D08CC7673D5BB8423040A /* ServalWiFiFastlaneHelper */;
+			productType = "com.apple.product-type.tool";
+		};
+		5E4A11002E1C0008000000A8 /* Serval */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5E4A11002E1C0009000000A9 /* Build configuration list for PBXNativeTarget "Serval" */;
+			buildPhases = (
+				5E4A11002E1C000A000000AA /* Sources */,
+				5E4A11002E1C0005000000A5 /* Frameworks */,
+				5E4A11002E1C000B000000AB /* Resources */,
+				CC980618771DA00EE709A121 /* Embed WiFi Fastlane Helper */,
+				F5BF0C9B79B49B81679014C7 /* Embed WiFi Fastlane Daemon plist */,
+				284F2AC413AE8BF06BAACF78 /* Embed Crate Drive */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				D8FD13FBEAEA2C0534B329B8 /* PBXTargetDependency */,
+				4D88F53D5865457F600D46D5 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				5E4A11002E1C0004000000A4 /* Serval */,
+			);
+			name = Serval;
+			packageProductDependencies = (
+				5E4A11002E1C0002000000A2 /* MoonlightCore */,
+			);
+			productName = Serval;
+			productReference = 5E4A11002E1C0003000000A3 /* Serval.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		5E4A11002E1C000C000000AC /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2600;
+				LastUpgradeCheck = 2600;
+				TargetAttributes = {
+					5E4A11002E1C0008000000A8 = {
+						CreatedOnToolsVersion = 26.0;
+					};
+				};
+			};
+			buildConfigurationList = 5E4A11002E1C000D000000AD /* Build configuration list for PBXProject "Serval" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 5E4A11002E1C0006000000A6;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				5E4A11002E1C000E000000AE /* XCLocalSwiftPackageReference "Core" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 5E4A11002E1C0007000000A7 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				5E4A11002E1C0008000000A8 /* Serval */,
+				47D274080B02A4DDEDCE15CE /* ServalWiFiFastlaneHelper */,
+				03BE1B42BDB3F23C1F329421 /* CrateDrive */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		55766B18315A22838D9CE5B7 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5E4A11002E1C000B000000AB /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1F86A77C098AABCD0910E001 /* NOTICE in Resources */,
+				1F86A77C098AABCD0910E000 /* LICENSE in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		48B13A8852059BCFE75EFDA6 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				714675403E0347086A8CB4F3 /* CrateDriveWire.swift in Sources */,
+				F2A7A53A76FC1C3165785EB6 /* CrateDriveFileSystem.swift in Sources */,
+				12D612259DD61519AF498938 /* CrateDriveTree.swift in Sources */,
+				63AE266A232F1E5FD6C3513D /* CrateDriveLink.swift in Sources */,
+				5F7D95D0E4F9B222E7996F2E /* ExtensionLog.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5E4A11002E1C000A000000AA /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F43C4A391D4F0B7D9EE8E08D /* CrateDriveWire.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A0D4E975E0475F9671978D1D /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				0B8992076206377C307678B7 /* main.swift in Sources */,
+				3474045A293779DF9A849749 /* WiFiFastlaneProtocol.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		4D88F53D5865457F600D46D5 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = CrateDrive;
+			target = 03BE1B42BDB3F23C1F329421 /* CrateDrive */;
+			targetProxy = 4BE235E74266A0035F469C5A /* PBXContainerItemProxy */;
+		};
+		D8FD13FBEAEA2C0534B329B8 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = ServalWiFiFastlaneHelper;
+			target = 47D274080B02A4DDEDCE15CE /* ServalWiFiFastlaneHelper */;
+			targetProxy = D4488B76D98FF26B4ECC2375 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		3B8C8F256A4BDEA4E2D485E0 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = CrateDrive/CrateDrive.entitlements;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 3K8K73R4FH;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = CrateDrive/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 27.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.rootbloader.serval.CrateFS;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		3D266F4DE730320863F0DEEF /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = CrateDrive/CrateDrive.entitlements;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 3K8K73R4FH;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = CrateDrive/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 27.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.rootbloader.serval.CrateFS;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		42C8ED003BD7C24FD55B069A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = WiFiFastlaneHelper/WiFiFastlaneHelper.entitlements;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				CREATE_INFOPLIST_SECTION_IN_BINARY = YES;
+				DEVELOPMENT_TEAM = 3K8K73R4FH;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 27.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.rootbloader.serval.WiFiFastlane;
+				PRODUCT_NAME = ServalWiFiFastlaneHelper;
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		4FF77C97DF8CF7F28736E74F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = WiFiFastlaneHelper/WiFiFastlaneHelper.entitlements;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				CREATE_INFOPLIST_SECTION_IN_BINARY = YES;
+				DEVELOPMENT_TEAM = 3K8K73R4FH;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 27.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.rootbloader.serval.WiFiFastlane;
+				PRODUCT_NAME = ServalWiFiFastlaneHelper;
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		5E4A11002E1C000F000000AF /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 313;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MACOSX_DEPLOYMENT_TARGET = 27.0;
+				MARKETING_VERSION = 1.10.9;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		5E4A11002E1C0010000000B0 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 313;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 3;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				LLVM_LTO = YES_THIN;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MACOSX_DEPLOYMENT_TARGET = 27.0;
+				MARKETING_VERSION = 1.10.9;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = NO;
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+			};
+			name = Release;
+		};
+		5E4A11002E1C0011000000B1 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = Serval;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Serval/Serval.entitlements;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				DEVELOPMENT_TEAM = 3K8K73R4FH;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Serval/Info.plist;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.entertainment";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "© 2026 Thomas Finnell";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Serval looks for PCs running Caracal on your local network and streams from them.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Caracal Mic sends this Mac's microphone to the PC you are streaming from, where it arrives as a normal input device.";
+				INFOPLIST_KEY_NSNetworkVolumesUsageDescription = "Files you copy on the PC reach this Mac through the Serval Crate drive, which macOS counts as a network volume. Serval reads it to put those files on the clipboard.";
+				INFOPLIST_KEY_NSPrincipalClass = NSApplication;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				OTHER_CODE_SIGN_FLAGS = "--requirements \"=designated => anchor apple generic and identifier \\\"$self.identifier\\\" and certificate leaf[subject.OU] = \\\"$(DEVELOPMENT_TEAM)\\\"\"";
+				PRODUCT_BUNDLE_IDENTIFIER = com.rootbloader.serval;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		5E4A11002E1C0012000000B2 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = Serval;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Serval/Serval.entitlements;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				DEVELOPMENT_TEAM = 3K8K73R4FH;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Serval/Info.plist;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.entertainment";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "© 2026 Thomas Finnell";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Serval looks for PCs running Caracal on your local network and streams from them.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Caracal Mic sends this Mac's microphone to the PC you are streaming from, where it arrives as a normal input device.";
+				INFOPLIST_KEY_NSNetworkVolumesUsageDescription = "Files you copy on the PC reach this Mac through the Serval Crate drive, which macOS counts as a network volume. Serval reads it to put those files on the clipboard.";
+				INFOPLIST_KEY_NSPrincipalClass = NSApplication;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+
+				OTHER_CODE_SIGN_FLAGS = "--requirements \"=designated => anchor apple generic and identifier \\\"$self.identifier\\\" and certificate leaf[subject.OU] = \\\"$(DEVELOPMENT_TEAM)\\\"\"";
+				PRODUCT_BUNDLE_IDENTIFIER = com.rootbloader.serval;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		1F558CA91771B6651185CF57 /* Build configuration list for PBXNativeTarget "CrateDrive" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				3B8C8F256A4BDEA4E2D485E0 /* Release */,
+				3D266F4DE730320863F0DEEF /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		3AAD63F95C548ED521521506 /* Build configuration list for PBXNativeTarget "ServalWiFiFastlaneHelper" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				42C8ED003BD7C24FD55B069A /* Release */,
+				4FF77C97DF8CF7F28736E74F /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		5E4A11002E1C0009000000A9 /* Build configuration list for PBXNativeTarget "Serval" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5E4A11002E1C0011000000B1 /* Debug */,
+				5E4A11002E1C0012000000B2 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		5E4A11002E1C000D000000AD /* Build configuration list for PBXProject "Serval" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				5E4A11002E1C000F000000AF /* Debug */,
+				5E4A11002E1C0010000000B0 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		5E4A11002E1C000E000000AE /* XCLocalSwiftPackageReference "Core" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Core;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		5E4A11002E1C0002000000A2 /* MoonlightCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = MoonlightCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 5E4A11002E1C000C000000AC /* Project object */;
+}

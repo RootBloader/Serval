@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The Crate drive: an FSKit module that shows what the PC has on its
+     clipboard as ordinary files under /Volumes/Serval Crate.
+
+     FSSupportsGenericURLResources with a scheme of its own, and no block
+     device: the volume has no disk behind it. Serval mounts it with
+     FSClient.mountSingleVolume and servalcrate://serval, and every name and
+     byte is asked of Serval as the kernel needs it.
+
+     ServalAppGroup is the group both processes belong to, written by the build
+     from the signing team so neither side has to know it. -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleDisplayName</key>
+	<string>Serval Crate</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundlePackageType</key>
+	<string>XPC!</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+	<key>ServalAppGroup</key>
+	<string>$(DEVELOPMENT_TEAM).group.com.rootbloader.serval</string>
+	<key>EXAppExtensionAttributes</key>
+	<dict>
+		<key>EXExtensionPointIdentifier</key>
+		<string>com.apple.fskit.fsmodule</string>
+		<key>FSShortName</key>
+		<string>servalcrate</string>
+		<key>FSSupportedSchemes</key>
+		<array>
+			<string>servalcrate</string>
+		</array>
+		<key>FSSupportsBlockResources</key>
+		<false/>
+		<key>FSSupportsGenericURLResources</key>
+		<true/>
+		<key>FSSupportsPathURLs</key>
+		<false/>
+		<key>FSRequiresSecurityScopedPathURLResources</key>
+		<false/>
+		<key>FSPersonalities</key>
+		<dict/>
+		<key>FSMediaTypes</key>
+		<dict/>
+		<key>FSActivateOptionSyntax</key>
+		<dict>
+			<key>shortOptions</key>
+			<string>o:</string>
+		</dict>
+	</dict>
+</dict>
+</plist>

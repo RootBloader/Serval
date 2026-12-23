@@ -1,0 +1,20 @@
+# Changelog
+
+What changes in each version of Serval, newest first.
+
+## [Unreleased]
+
+## [1.10.9] - 2026-12-22
+
+Serval streams a Windows PC's desktop and games to an Apple silicon Mac. It needs macOS 27 or later, and [Caracal](https://github.com/RootBloader/Caracal) on the PC.
+
+- **Streaming.** H.264, HEVC and AV1 at up to 7680x4320, with HDR and 4:4:4 colour. The stream follows the display's own resolution and refresh rate, in a window or fullscreen.
+- **Hosts.** Finds Caracal hosts over Bonjour, wakes sleeping ones, and pairs with a PIN or a USB drive. Host settings and paired devices can be managed from the Mac.
+- **Caracal Cursor.** The pointer moves between the Mac and the PC at the edge of the video.
+- **Caracal Clipboard.** Text, images, RTF and HTML copied on one computer paste on the other.
+- **Caracal Crate.** Files and folders copied on one computer paste on the other.
+- **Caracal Chat.** Sends the Mac's microphone to the PC.
+- **Caracal Color.** Applies the Mac display's colour profile to the stream.
+- **WiFi FastLane.** An optional helper that pauses AirDrop's use of Wi-Fi during a stream.
+- **Diagnostics.** A stats overlay, log files, and messages that say whether the Mac, the PC or the network is slowing a stream.
+- **Automation.** Shortcuts actions and `serval://` commands.

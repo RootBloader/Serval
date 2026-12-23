@@ -1,0 +1,9 @@
+[submodule "moonlight-common-c"]
+	path = moonlight-common-c
+	url = https://github.com/RootBloader/moonlight-common-c
+	branch = caracal
+	ignore = untracked
+[submodule "opus"]
+	path = opus
+	url = https://github.com/xiph/opus.git
+	ignore = untracked

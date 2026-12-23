@@ -1,0 +1,907 @@
+{
+  "schema_version": 1,
+  "config_version": "e2cdbb77e23e080d815cd8ac64f08b73f58439aa94b7e5b351d0d2dd7dec208f",
+  "keys": [
+    {
+      "name": "qp",
+      "type": "int",
+      "group": "encoder",
+      "effect": "next-stream",
+      "range": [
+        1,
+        51
+      ],
+      "default": 28
+    },
+    {
+      "name": "hevc_mode",
+      "type": "int",
+      "group": "encoder",
+      "effect": "next-stream",
+      "range": [
+        0,
+        3
+      ],
+      "default": 0
+    },
+    {
+      "name": "av1_mode",
+      "type": "int",
+      "group": "encoder",
+      "effect": "next-stream",
+      "range": [
+        0,
+        3
+      ],
+      "default": 0
+    },
+    {
+      "name": "min_threads",
+      "type": "int",
+      "group": "encoder",
+      "effect": "next-stream",
+      "range": [
+        1,
+        null
+      ],
+      "default": 2
+    },
+    {
+      "name": "sw_preset",
+      "type": "enum",
+      "group": "encoder",
+      "effect": "next-stream",
+      "values": [
+        "veryslow",
+        "slower",
+        "slow",
+        "medium",
+        "fast",
+        "faster",
+        "veryfast",
+        "superfast",
+        "ultrafast"
+      ],
+      "default": "superfast"
+    },
+    {
+      "name": "sw_tune",
+      "type": "string",
+      "group": "encoder",
+      "effect": "next-stream",
+      "default": "zerolatency"
+    },
+    {
+      "name": "nvenc_preset",
+      "type": "int",
+      "group": "encoder_nvenc",
+      "effect": "next-stream",
+      "range": [
+        1,
+        7
+      ],
+      "default": 1
+    },
+    {
+      "name": "nvenc_vbv_increase",
+      "type": "int",
+      "group": "encoder_nvenc",
+      "effect": "next-stream",
+      "range": [
+        0,
+        400
+      ],
+      "default": 0
+    },
+    {
+      "name": "nvenc_spatial_aq",
+      "type": "bool",
+      "group": "encoder_nvenc",
+      "effect": "next-stream",
+      "default": false
+    },
+    {
+      "name": "nvenc_twopass",
+      "type": "enum",
+      "group": "encoder_nvenc",
+      "effect": "next-stream",
+      "values": [
+        "disabled",
+        "quarter_res",
+        "full_res"
+      ],
+      "default": "quarter_res"
+    },
+    {
+      "name": "nvenc_h264_cavlc",
+      "type": "bool",
+      "group": "encoder_nvenc",
+      "effect": "next-stream",
+      "default": false
+    },
+    {
+      "name": "nvenc_split_encode",
+      "type": "enum",
+      "group": "encoder_nvenc",
+      "effect": "next-stream",
+      "values": [
+        "disabled",
+        "driver_decides",
+        "enabled"
+      ],
+      "default": "driver_decides"
+    },
+    {
+      "name": "nvenc_realtime_hags",
+      "type": "bool",
+      "group": "encoder_nvenc",
+      "effect": "next-stream",
+      "default": true
+    },
+    {
+      "name": "nvenc_opengl_vulkan_on_dxgi",
+      "type": "bool",
+      "group": "encoder_nvenc",
+      "effect": "next-stream",
+      "default": true
+    },
+    {
+      "name": "nvenc_latency_over_power",
+      "type": "bool",
+      "group": "encoder_nvenc",
+      "effect": "next-stream",
+      "default": true
+    },
+    {
+      "name": "qsv_preset",
+      "type": "enum",
+      "group": "encoder_qsv",
+      "effect": "next-stream",
+      "values": [
+        "veryslow",
+        "slower",
+        "slow",
+        "medium",
+        "fast",
+        "faster",
+        "veryfast"
+      ],
+      "default": "medium"
+    },
+    {
+      "name": "qsv_coder",
+      "type": "enum",
+      "group": "encoder_qsv",
+      "effect": "next-stream",
+      "values": [
+        "auto",
+        "cabac",
+        "cavlc"
+      ],
+      "default": "auto"
+    },
+    {
+      "name": "qsv_slow_hevc",
+      "type": "bool",
+      "group": "encoder_qsv",
+      "effect": "next-stream",
+      "default": false
+    },
+    {
+      "name": "amd_quality",
+      "type": "enum",
+      "group": "encoder_amd",
+      "effect": "next-stream",
+      "values": [
+        "balanced",
+        "quality",
+        "speed"
+      ],
+      "default": "balanced"
+    },
+    {
+      "name": "amd_rc",
+      "type": "enum",
+      "group": "encoder_amd",
+      "effect": "next-stream",
+      "values": [
+        "cbr",
+        "cqp",
+        "vbr_latency",
+        "vbr_peak"
+      ],
+      "default": "vbr_latency"
+    },
+    {
+      "name": "amd_coder",
+      "type": "enum",
+      "group": "encoder_amd",
+      "effect": "next-stream",
+      "values": [
+        "auto",
+        "cabac",
+        "cavlc"
+      ],
+      "default": "auto"
+    },
+    {
+      "name": "amd_usage",
+      "type": "enum",
+      "group": "encoder_amd",
+      "effect": "next-stream",
+      "values": [
+        "lowlatency",
+        "lowlatency_high_quality",
+        "transcoding",
+        "ultralowlatency",
+        "webcam"
+      ],
+      "default": "ultralowlatency"
+    },
+    {
+      "name": "amd_preanalysis",
+      "type": "bool",
+      "group": "encoder_amd",
+      "effect": "next-stream",
+      "default": false
+    },
+    {
+      "name": "amd_vbaq",
+      "type": "bool",
+      "group": "encoder_amd",
+      "effect": "next-stream",
+      "default": true
+    },
+    {
+      "name": "amd_enforce_hrd",
+      "type": "bool",
+      "group": "encoder_amd",
+      "effect": "next-stream",
+      "default": false
+    },
+    {
+      "name": "vt_coder",
+      "type": "enum",
+      "group": "encoder_vt",
+      "effect": "next-stream",
+      "values": [
+        "auto",
+        "cabac",
+        "cavlc"
+      ]
+    },
+    {
+      "name": "vt_software",
+      "type": "enum",
+      "group": "encoder_vt",
+      "effect": "next-stream",
+      "values": [
+        "auto",
+        "allowed",
+        "forced"
+      ],
+      "default": "auto"
+    },
+    {
+      "name": "vt_realtime",
+      "type": "enum",
+      "group": "encoder_vt",
+      "effect": "next-stream",
+      "values": [
+        "enabled",
+        "disabled"
+      ],
+      "default": "enabled"
+    },
+    {
+      "name": "vaapi_quality",
+      "type": "enum",
+      "group": "encoder_vaapi",
+      "effect": "next-stream",
+      "values": [
+        "balanced",
+        "quality",
+        "speed"
+      ]
+    },
+    {
+      "name": "vaapi_rc",
+      "type": "enum",
+      "group": "encoder_vaapi",
+      "effect": "next-stream",
+      "values": [
+        "avbr",
+        "cbr",
+        "cqp",
+        "icq",
+        "qvbr",
+        "vbr"
+      ]
+    },
+    {
+      "name": "vaapi_blbrc",
+      "type": "bool",
+      "group": "encoder_vaapi",
+      "effect": "next-stream",
+      "default": false
+    },
+    {
+      "name": "vaapi_strict_rc_buffer",
+      "type": "bool",
+      "group": "encoder_vaapi",
+      "effect": "next-stream",
+      "default": false
+    },
+    {
+      "name": "vk_tune",
+      "type": "int",
+      "group": "encoder_vk",
+      "effect": "next-stream",
+      "range": [
+        0,
+        4
+      ],
+      "default": 2
+    },
+    {
+      "name": "vk_rc_mode",
+      "type": "int",
+      "group": "encoder_vk",
+      "effect": "next-stream",
+      "range": [
+        0,
+        4
+      ],
+      "default": 2
+    },
+    {
+      "name": "capture",
+      "type": "string",
+      "group": "capture",
+      "effect": "next-stream",
+      "default": ""
+    },
+    {
+      "name": "encoder",
+      "type": "enum",
+      "group": "capture",
+      "effect": "next-stream",
+      "values": [
+        "nvenc",
+        "quicksync",
+        "amdvce",
+        "vaapi",
+        "videotoolbox",
+        "vulkan",
+        "software"
+      ]
+    },
+    {
+      "name": "adapter_name",
+      "type": "string",
+      "group": "capture",
+      "effect": "next-stream",
+      "default": ""
+    },
+    {
+      "name": "output_name",
+      "type": "enum_dynamic",
+      "group": "capture",
+      "effect": "next-stream",
+      "enum_source": "displays",
+      "default": ""
+    },
+    {
+      "name": "frame_limiter_auto_virtual_framegen",
+      "type": "enum",
+      "group": "capture",
+      "effect": "next-stream",
+      "values": [
+        "disabled",
+        "enabled",
+        "legacy"
+      ],
+      "default": "enabled"
+    },
+    {
+      "name": "dd_configuration_option",
+      "type": "enum",
+      "group": "display_device",
+      "effect": "next-stream",
+      "values": [
+        "disabled",
+        "verify_only",
+        "ensure_active",
+        "ensure_primary",
+        "ensure_only_display"
+      ],
+      "default": "disabled"
+    },
+    {
+      "name": "dd_resolution_option",
+      "type": "enum",
+      "group": "display_device",
+      "effect": "next-stream",
+      "values": [
+        "disabled",
+        "auto",
+        "manual"
+      ],
+      "default": "auto"
+    },
+    {
+      "name": "dd_manual_resolution",
+      "type": "string",
+      "group": "display_device",
+      "effect": "next-stream",
+      "default": ""
+    },
+    {
+      "name": "dd_refresh_rate_option",
+      "type": "enum",
+      "group": "display_device",
+      "effect": "next-stream",
+      "values": [
+        "disabled",
+        "auto",
+        "manual"
+      ],
+      "default": "auto"
+    },
+    {
+      "name": "dd_manual_refresh_rate",
+      "type": "string",
+      "group": "display_device",
+      "effect": "next-stream",
+      "default": ""
+    },
+    {
+      "name": "dd_hdr_option",
+      "type": "enum",
+      "group": "display_device",
+      "effect": "next-stream",
+      "values": [
+        "disabled",
+        "auto"
+      ],
+      "default": "auto"
+    },
+    {
+      "name": "dd_config_revert_delay",
+      "type": "int",
+      "group": "display_device",
+      "effect": "next-stream",
+      "range": [
+        0,
+        null
+      ],
+      "default": 60000
+    },
+    {
+      "name": "dd_config_revert_on_disconnect",
+      "type": "bool",
+      "group": "display_device",
+      "effect": "next-stream",
+      "default": false
+    },
+    {
+      "name": "dd_mode_remapping",
+      "type": "json",
+      "group": "display_device",
+      "effect": "next-stream",
+      "default": {
+        "mixed": [],
+        "resolution_only": [],
+        "refresh_rate_only": []
+      }
+    },
+    {
+      "name": "dd_wa_hdr_toggle_delay",
+      "type": "int",
+      "group": "display_device",
+      "effect": "next-stream",
+      "range": [
+        0,
+        3000
+      ],
+      "default": 0
+    },
+    {
+      "name": "max_bitrate",
+      "type": "int",
+      "group": "video",
+      "effect": "next-stream",
+      "range": [
+        0,
+        null
+      ],
+      "default": 0
+    },
+    {
+      "name": "minimum_fps_target",
+      "type": "double",
+      "group": "video",
+      "effect": "next-stream",
+      "range": [
+        0.0,
+        1000.0
+      ],
+      "default": 0
+    },
+    {
+      "name": "pkey",
+      "type": "path",
+      "group": "server",
+      "effect": "restart",
+      "lockout": true
+    },
+    {
+      "name": "cert",
+      "type": "path",
+      "group": "server",
+      "effect": "restart",
+      "lockout": true
+    },
+    {
+      "name": "sunshine_name",
+      "type": "string",
+      "group": "server",
+      "effect": "restart"
+    },
+    {
+      "name": "log_path",
+      "type": "path",
+      "group": "server",
+      "effect": "restart"
+    },
+    {
+      "name": "file_state",
+      "type": "path",
+      "group": "server",
+      "effect": "restart",
+      "default": "sunshine_state.json"
+    },
+    {
+      "name": "credentials_file",
+      "type": "path",
+      "group": "server",
+      "effect": "restart",
+      "lockout": true
+    },
+    {
+      "name": "external_ip",
+      "type": "string",
+      "group": "server",
+      "effect": "restart",
+      "default": "",
+      "lockout": true
+    },
+    {
+      "name": "global_prep_cmd",
+      "type": "json",
+      "group": "server",
+      "effect": "next-stream",
+      "default": [],
+      "executes_command": true,
+      "writable": false
+    },
+    {
+      "name": "audio_sink",
+      "type": "string",
+      "group": "audio",
+      "effect": "next-stream",
+      "default": ""
+    },
+    {
+      "name": "virtual_sink",
+      "type": "string",
+      "group": "audio",
+      "effect": "next-stream",
+      "default": ""
+    },
+    {
+      "name": "stream_audio",
+      "type": "bool",
+      "group": "audio",
+      "effect": "next-stream",
+      "default": true
+    },
+    {
+      "name": "install_steam_audio_drivers",
+      "type": "bool",
+      "group": "audio",
+      "effect": "next-stream",
+      "default": true
+    },
+    {
+      "name": "origin_web_ui_allowed",
+      "type": "enum",
+      "group": "webui",
+      "effect": "restart",
+      "values": [
+        "pc",
+        "lan",
+        "wan"
+      ],
+      "default": "lan"
+    },
+    {
+      "name": "csrf_allowed_origins",
+      "type": "string_list",
+      "group": "webui",
+      "effect": "restart",
+      "default": []
+    },
+    {
+      "name": "ping_timeout",
+      "type": "int",
+      "group": "stream",
+      "effect": "next-stream",
+      "range": [
+        -1,
+        null
+      ],
+      "default": 10000
+    },
+    {
+      "name": "lan_encryption_mode",
+      "type": "int",
+      "group": "stream",
+      "effect": "next-stream",
+      "range": [
+        0,
+        2
+      ],
+      "default": 0,
+      "lockout": true
+    },
+    {
+      "name": "wan_encryption_mode",
+      "type": "int",
+      "group": "stream",
+      "effect": "next-stream",
+      "range": [
+        0,
+        2
+      ],
+      "default": 1,
+      "lockout": true
+    },
+    {
+      "name": "packetsize",
+      "type": "int",
+      "group": "stream",
+      "effect": "next-stream",
+      "range": [
+        0,
+        65535
+      ],
+      "default": 0
+    },
+    {
+      "name": "fec_percentage",
+      "type": "int",
+      "group": "stream",
+      "effect": "next-stream",
+      "range": [
+        1,
+        255
+      ],
+      "default": 20
+    },
+    {
+      "name": "keybindings",
+      "type": "int_map",
+      "group": "input",
+      "effect": "next-stream",
+      "default": [
+        16,
+        160,
+        17,
+        162,
+        18,
+        164
+      ]
+    },
+    {
+      "name": "back_button_timeout",
+      "type": "int",
+      "group": "input",
+      "effect": "next-stream",
+      "range": [
+        -1,
+        null
+      ],
+      "default": -1
+    },
+    {
+      "name": "key_repeat_frequency",
+      "type": "double",
+      "group": "input",
+      "effect": "next-stream",
+      "range": [
+        0.0,
+        null
+      ],
+      "default": 24.9
+    },
+    {
+      "name": "key_repeat_delay",
+      "type": "int",
+      "group": "input",
+      "effect": "next-stream",
+      "range": [
+        0,
+        null
+      ],
+      "default": 500
+    },
+    {
+      "name": "gamepad",
+      "type": "enum_dynamic",
+      "group": "input",
+      "effect": "next-stream",
+      "enum_source": "gamepads"
+    },
+    {
+      "name": "ds4_back_as_touchpad_click",
+      "type": "bool",
+      "group": "input",
+      "effect": "next-stream",
+      "default": true
+    },
+    {
+      "name": "motion_as_ds4",
+      "type": "bool",
+      "group": "input",
+      "effect": "next-stream",
+      "default": true
+    },
+    {
+      "name": "touchpad_as_ds4",
+      "type": "bool",
+      "group": "input",
+      "effect": "next-stream",
+      "default": true
+    },
+    {
+      "name": "ds5_inputtino_randomize_mac",
+      "type": "bool",
+      "group": "input",
+      "effect": "next-stream",
+      "default": true
+    },
+    {
+      "name": "mouse",
+      "type": "bool",
+      "group": "input",
+      "effect": "live",
+      "default": true
+    },
+    {
+      "name": "keyboard",
+      "type": "bool",
+      "group": "input",
+      "effect": "live",
+      "default": true
+    },
+    {
+      "name": "controller",
+      "type": "bool",
+      "group": "input",
+      "effect": "live",
+      "default": true
+    },
+    {
+      "name": "always_send_scancodes",
+      "type": "bool",
+      "group": "input",
+      "effect": "next-stream",
+      "default": true
+    },
+    {
+      "name": "high_resolution_scrolling",
+      "type": "bool",
+      "group": "input",
+      "effect": "next-stream",
+      "default": true
+    },
+    {
+      "name": "native_pen_touch",
+      "type": "bool",
+      "group": "input",
+      "effect": "next-stream",
+      "default": true
+    },
+    {
+      "name": "notify_pre_releases",
+      "type": "bool",
+      "group": "server",
+      "effect": "live",
+      "default": false
+    },
+    {
+      "name": "address_family",
+      "type": "enum",
+      "group": "server",
+      "effect": "restart",
+      "values": [
+        "ipv4",
+        "both"
+      ],
+      "default": "both",
+      "lockout": true
+    },
+    {
+      "name": "upnp",
+      "type": "bool",
+      "group": "server",
+      "effect": "restart",
+      "default": false
+    },
+    {
+      "name": "locale",
+      "type": "enum",
+      "group": "server",
+      "effect": "restart",
+      "values": [
+        "bg",
+        "cs",
+        "de",
+        "en",
+        "en_GB",
+        "en_US",
+        "es",
+        "fr",
+        "hu",
+        "it",
+        "ja",
+        "ko",
+        "pl",
+        "pt",
+        "pt_BR",
+        "ru",
+        "sv",
+        "tr",
+        "uk",
+        "vi",
+        "zh",
+        "zh_TW"
+      ],
+      "default": "en"
+    },
+    {
+      "name": "min_log_level",
+      "type": "enum",
+      "group": "server",
+      "effect": "restart",
+      "values": [
+        "verbose",
+        "debug",
+        "info",
+        "warning",
+        "error",
+        "fatal",
+        "none"
+      ],
+      "default": "info"
+    }
+  ],
+  "values": {
+    "address_family": "both"
+  },
+  "enums": {
+    "displays": [
+      {
+        "id": "{53a1500a-f8a6-58c1-b890-1529d65d74c4}",
+        "friendly_name": "Generic PnP Monitor",
+        "output_name": "\\\\.\\DISPLAY1"
+      }
+    ],
+    "gamepads": [
+      "auto",
+      "x360",
+      "ds4"
+    ]
+  }
+}

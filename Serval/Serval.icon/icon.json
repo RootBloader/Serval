@@ -1,0 +1,39 @@
+{
+  "fill" : {
+    "linear-gradient" : [
+      "display-p3:1.00000,0.32352,0.00000,1.00000",
+      "display-p3:0.96783,0.73176,0.00000,1.00000"
+    ]
+  },
+  "groups" : [
+    {
+      "layers" : [
+        {
+          "image-name" : "Serval Outline Simple Thick Transparent.png",
+          "name" : "Serval Outline Simple Thick Transparent",
+          "position" : {
+            "scale" : 0.84,
+            "translation-in-points" : [
+              -23,
+              12
+            ]
+          }
+        }
+      ],
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.5
+      },
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.3
+      }
+    }
+  ],
+  "supported-platforms" : {
+    "circles" : [
+      "watchOS"
+    ],
+    "squares" : "shared"
+  }
+}

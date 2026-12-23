@@ -1,0 +1,7 @@
+ANNOUNCE rtsp://10.0.0.5:48010/streamid=video RTSP/1.0
+CSeq: 4
+Content-type: application/sdp
+Content-length: 12
+
+v=0
+o=- 0 0

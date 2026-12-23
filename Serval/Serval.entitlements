@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<key>com.apple.security.network.client</key>
+	<true/>
+	<!-- Streaming receives video, audio and control data on UDP sockets this
+	     app binds locally. A sandboxed app may open
+	     outgoing connections with network.client alone, but binding to
+	     receive needs this too: without it bind() fails with EPERM and the
+	     control stream cannot start, which the core reports only as a bare
+	     "failed: -1" after an otherwise successful RTSP handshake. -->
+	<key>com.apple.security.network.server</key>
+	<true/>
+	<!-- Caracal Mic captures this Mac's microphone and sends it to the host,
+	     where it arrives on the Steam Streaming Microphone. A sandboxed app is
+	     refused the microphone without this, and the refusal happens before
+	     TCC is ever consulted, so it does not look like a permission problem:
+	     the input node simply produces silence. This entitlement and
+	     INFOPLIST_KEY_NSMicrophoneUsageDescription in project.pbxproj are both
+	     required, and they fail differently. Without the usage string the
+	     process is killed outright the moment it touches the input node. -->
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
+	<!-- Jumpstart writes jumpstart.txt to a USB drive the user picks
+	     in the system save panel, and deletes it again on request. The
+	     panel's per-file grant is the only write access this adds; without
+	     the entitlement the panel cannot grant anything. -->
+	<key>com.apple.security.files.user-selected.read-write</key>
+	<true/>
+	<!-- The client certificate and its key live in the Keychain, because
+	     URLSession client-certificate auth needs a SecIdentity and the system
+	     only assembles one from Keychain-resident halves. A sandboxed app
+	     without this group gets errSecMissingEntitlement (-34018) from every
+	     SecItem call. -->
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)com.rootbloader.serval</string>
+	</array>
+	<!-- WiFi Fastlane talks to a root SMAppService daemon over XPC. A
+	     sandboxed app may register the daemon without an extra entitlement, but
+	     it may only look up the daemon's mach service if that name is listed
+	     here. Without it NSXPCConnection(machServiceName:options:.privileged)
+	     fails the sandbox check and the suppression silently never happens. The
+	     name matches WiFiFastlane.machServiceName and the plist's MachServices
+	     key. -->
+	<!-- Shared with the Caracal Crate drive extension, for one thing: the Unix
+	     socket in the group's container that the drive uses to ask Serval
+	     what is on offer and to read its bytes. The drive has no other way to
+	     reach Serval, and a sandboxed pair may only share a socket inside a
+	     group they both belong to. Nothing else is stored there. -->
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>$(TeamIdentifierPrefix)group.com.rootbloader.serval</string>
+	</array>
+	<!-- Lets Serval mount the Crate drive itself with
+	     FSClient.mountSingleVolume. Restricted: the App ID carries the FSKit
+	     Mounter capability, and the provisioning profile Xcode fetches for it
+	     is what makes this entitlement valid. -->
+	<key>com.apple.developer.fskit.mount</key>
+	<true/>
+	<!-- Read-only access to the Crate drive's mount point and nothing else in
+	     /Volumes. A sandboxed app that puts a file URL on the pasteboard must
+	     be able to read that file, or the pasteboard hands other apps an empty
+	     entry: measured in a test app without this exception. The mount does
+	     not grant it: FSClient.mountSingleVolume returns a URL with no security
+	     scope, and a mount left by an earlier run carries nothing for this
+	     process either. -->
+	<key>com.apple.security.temporary-exception.files.absolute-path.read-only</key>
+	<array>
+		<string>/Volumes/Serval Crate/</string>
+	</array>
+	<key>com.apple.security.temporary-exception.mach-lookup.global-name</key>
+	<array>
+		<string>com.rootbloader.serval.WiFiFastlane</string>
+	</array>
+</dict>
+</plist>

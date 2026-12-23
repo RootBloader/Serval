@@ -1,0 +1,5 @@
+RTSP/1.0 200 OK
+CSeq: 3
+Session: 12345678;timeout = 60
+Transport: server_port=48010
+

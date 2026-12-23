@@ -1,0 +1,86 @@
+# Drafts a GitHub release when a push changes the version in Serval.xcodeproj/project.pbxproj.
+# The draft has the changelog section and the source. The notarized app is built
+# on a Mac and attached by hand.
+# Other pushes stop at the first step. Nothing is public until the draft is published.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths: [Serval.xcodeproj/project.pbxproj]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: release
+
+jobs:
+  draft:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Check the version and changelog
+        id: check
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          stop() { echo "::notice::$1"; exit 0; }
+          fail() { echo "::error::$1"; exit 1; }
+          read_version() { sed -n 's/^[[:space:]]*MARKETING_VERSION = \(.*\);$/\1/p' | sort -u; }
+          version=$(read_version < Serval.xcodeproj/project.pbxproj)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Serval.xcodeproj/project.pbxproj needs one version like 1.2.3 everywhere. Found: ${version//$'\n'/, }"
+          if [ -n "$BEFORE" ] && git fetch -q --depth=1 origin "$BEFORE" 2>/dev/null; then
+            old=$(git show "$BEFORE:Serval.xcodeproj/project.pbxproj" 2>/dev/null | read_version || true)
+            [ "$old" != "$version" ] || stop "The version is still $version."
+          fi
+
+          # A draft has no tag yet. Its target is the commit used to pack its source.
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq '.[] | [.tag_name, (if .draft then .target_commitish else .tag_name end)] | @tsv')
+          tags=$(cut -f1 <<< "$releases")
+          if grep -qxF "v$version" <<< "$tags"; then stop "$version already has a release or a draft."; fi
+          if git ls-remote --exit-code origin "refs/tags/v$version" >/dev/null; then fail "The tag v$version already exists without a release. Use a new version."; fi
+          newest=$(sed -n 's/^v\([0-9]\)/\1/p' <<< "$tags" | sort -V | tail -1)
+          [ "$(printf '%s\n' "$newest" "$version" | sort -V | tail -1)" = "$version" ] || fail "$version is older than $newest, which is already released."
+          read_build() { sed -n 's/^[[:space:]]*CURRENT_PROJECT_VERSION = \(.*\);$/\1/p' | sort -u; }
+          build=$(read_build < Serval.xcodeproj/project.pbxproj)
+          [[ "$build" =~ ^[1-9][0-9]*$ ]] || fail "Use one positive integer for Current Project Version across all configurations."
+          if [ -n "$newest" ]; then
+            ref=$(awk -v tag="v$newest" '$1 == tag {print $2}' <<< "$releases")
+            previous=$(gh api -H 'Accept: application/vnd.github.raw+json' \
+              "repos/$GITHUB_REPOSITORY/contents/Serval.xcodeproj/project.pbxproj?ref=$ref" | read_build)
+            [[ "$previous" =~ ^[1-9][0-9]*$ ]] || fail "Could not read the build number for v$newest."
+            (( build > previous )) || fail "Increase Current Project Version. v$newest already uses build $previous."
+          fi
+
+          grep -qE "^## \[$version\] - [0-9]{4}-[0-9]{2}-[0-9]{2}$" CHANGELOG.md || fail "CHANGELOG.md needs a dated section: ## [$version] - $(date +%F). Add it, push, then run this workflow by hand."
+          awk -v heading="## [$version]" '/^## \[/ { on = index($0, heading) == 1; next } on' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md" || fail "The $version section in CHANGELOG.md is empty."
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # GitHub's own source archives leave out the submodules.
+      - name: Pack the source with submodules
+        if: steps.check.outputs.version
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          git submodule -q update --init --recursive --depth=1
+          tar --exclude-vcs -czf "$RUNNER_TEMP/Serval-$VERSION-src.tar.gz" -C .. "$(basename "$PWD")"
+          {
+            printf '\n## Source code\n\nDownload `Serval-%s-src.tar.gz` below for Serval, Moonlight and Opus. Xcode also uses these Swift packages.\n\n' "$VERSION"
+            jq -r '.pins[] | "- [\(.identity) \(.state.version)](\(.location | rtrimstr(".git"))/archive/\(.state.revision).tar.gz)"' \
+              Serval.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+          } >> "$RUNNER_TEMP/notes.md"
+
+      - name: Draft the release
+        if: steps.check.outputs.version
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          gh release create "v$VERSION" "$RUNNER_TEMP/Serval-$VERSION-src.tar.gz" --draft --target "$GITHUB_SHA" \
+            --title "Serval $VERSION" --notes-file "$RUNNER_TEMP/notes.md"

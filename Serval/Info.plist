@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.rootbloader.serval.control</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>serval</string>
+			</array>
+		</dict>
+	</array>
+	<!-- A GameStream host serves a self-signed certificate with a CN and no SAN,
+	     which App Transport Security refuses. ATS exempts private addresses on
+	     its own, so the LAN worked and only a public address failed: every
+	     remote probe died with URLError -1200 about 170 ms in, after the host's
+	     certificate arrived and before the pinning delegate was consulted. A pin
+	     refusal cancels the challenge and reports -999, so -1200 was always ATS
+	     and never the pin. Serval's own check, NvHTTPPinning.trust, compares the
+	     leaf byte for byte against the certificate stored at pairing, which is a
+	     stricter test than the CA evaluation being turned off here. Scoping this
+	     to NSExceptionDomains was measured and rejected: it needs a literal
+	     address, and a host's public address is whatever its ISP last handed it. -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_caracal._tcp</string>
+	</array>
+	<key>NSPrefersDisplaySafeAreaCompatibilityMode</key>
+	<false/>
+	<!-- The app group Serval shares with the Crate drive, written by the build
+	     from the signing team so the code never has to know it. Must match the
+	     group in Serval.entitlements, which is $(TeamIdentifierPrefix) plus
+	     the same name. -->
+	<key>ServalAppGroup</key>
+	<string>$(DEVELOPMENT_TEAM).group.com.rootbloader.serval</string>
+</dict>
+</plist>

@@ -1,0 +1,36 @@
+# Xcode
+.build/
+build/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+.swiftpm/
+*.xcarchive
+*.dSYM
+*.zip
+
+# Folder files, logs and local tools
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+.idea/
+.vscode/
+.claude/
+.codex/
+AGENTS.md
+CLAUDE.md
+
+# Passwords, keys and signing files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p8
+*.p12
+*.pfx
+*.cer
+*.certSigningRequest
+*.mobileprovision
+*.provisionprofile

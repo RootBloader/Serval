@@ -1,0 +1,68 @@
+Serval
+
+Serval is distributed under the GNU General Public License, version 3.
+LICENSE at the repository root has the full text. It applies to the whole
+program: Serval links moonlight-common-c, so every distributed build is a
+GPLv3 work.
+
+Third-party code in this repository:
+
+- moonlight-common-c/ - the GameStream protocol core, from the Moonlight
+  project. GPL-3.0. https://github.com/moonlight-stream/moonlight-common-c
+  Vendored inside it: ENet (moonlight-common-c/enet/), MIT license,
+  Copyright (c) 2002-2020 Lee Salzman, and nanors
+  (moonlight-common-c/nanors/), MIT license, Copyright (c) 2021 Joseph
+  Calderon.
+- opus/ - the Opus audio codec reference implementation. BSD 3-clause,
+  Copyright 2001-2023 Xiph.Org Foundation and contributors.
+  https://opus-codec.org
+
+- Serval/KeyHold.swift - a port of Chromium's hold-to-quit code,
+  confirm_quit_panel_controller.mm, Copyright 2012 The Chromium Authors.
+  BSD 3-clause. Its license is at the end of this file.
+  https://github.com/chromium/chromium
+
+Swift packages Xcode downloads, all Apache License 2.0:
+
+- swift-crypto, Copyright 2019 The SwiftCrypto Project.
+  https://github.com/apple/swift-crypto
+- swift-certificates, Copyright 2022 The SwiftCertificates Project.
+  https://github.com/apple/swift-certificates
+- swift-asn1, Copyright 2022 The SwiftASN1 Project.
+  https://github.com/apple/swift-asn1
+
+No Sunshine code is included here. Sunshine-family hosts are separate
+programs this client talks to over the network.
+
+The GPL licenses the code, not the name. "Serval" identifies this
+project's own releases; a fork should ship under a different name.
+
+Chromium license:
+
+Copyright 2015 The Chromium Authors
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google LLC nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Entitlements for the WiFi Fastlane daemon.
+
+     The sandbox is not optional here.
+     Since macOS 14.2 SMAppService refuses a daemon whose sandbox state does
+     not match the app registering it, and Apple's own compatibility matrix
+     lists sandboxed-app-with-unsandboxed-daemon as the one unsupported
+     combination (Apple DTS, developer.apple.com/forums/thread/761249). Serval
+     is sandboxed, so without this `register()` fails the sandbox check with
+     EPERM, which surfaces as SMAppServiceErrorDomain code 1, "Operation not
+     permitted".
+
+     network.client is here because the daemon reaches awdl0 through
+     /sbin/ifconfig, which opens a socket to set the interface flags. Nothing
+     else is granted: the helper opens no files, takes no arguments from the
+     client beyond which of two commands to run, and holds no state.
+
+     Two things this entitlement drags in, both measured against a
+     stripped-down copy of the helper:
+
+     A sandboxed command-line tool needs an Info.plist inside the binary or it
+     never reaches main(). Without a __TEXT,__info_plist section the process
+     died at libsystem_secinit with SIGTRAP (exit 133) before printing a line,
+     because the container has no bundle identifier to key off. The helper
+     target now sets CREATE_INFOPLIST_SECTION_IN_BINARY, and the built binary
+     reports 17 Info.plist entries where it used to report "not bound".
+
+     The sandbox does not block running /sbin/ifconfig. The same test tool,
+     sandboxed and signed with a development certificate, spawned
+     ifconfig and read awdl0's flags back (8863<UP,BROADCAST,...>). Setting
+     those flags still needs root, which launchd supplies. -->
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<key>com.apple.security.network.client</key>
+	<true/>
+</dict>
+</plist>
