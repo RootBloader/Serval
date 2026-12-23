@@ -231,9 +231,7 @@ import Testing
 
         pasteboard.copyFileAlsoOfferingText(file, name: file.lastPathComponent)
         coordinator.sampleClipboard()
-        for _ in 0 ..< 500 where transport.fileUploads.isEmpty {
-            try? await Task.sleep(for: .milliseconds(2))
-        }
+        #expect(await eventually { !transport.fileUploads.isEmpty })
 
         #expect(transport.fileUploads.first?.kind == .file)
         #expect(transport.uploads.isEmpty)
@@ -794,18 +792,17 @@ import Testing
         coordinator.start()
 
         transport.publish(text: "after the bad answer", sequence: 1)
-        await transport.waitForPollsHandled()
 
-        #expect(pasteboard.contents == "after the bad answer")
+        #expect(await eventually { pasteboard.contents == "after the bad answer" })
         coordinator.stop()
     }
 
     /// A rich copy from Windows empties the pasteboard and then fetches. Text
     /// that arrives while it fetches is newer, and the fetch must not land on
     /// top of it afterwards.
-    @Test func aNewerHostTextItemBeatsARichCopyStillBeingFetched() async throws {
+    @Test func aNewerHostTextItemBeatsARichCopyStillBeingFetched() async {
         let transport = FakeTransport()
-        transport.blobDelay = .milliseconds(150)
+        transport.holdBlobs()
         let blob = transport.hostBlob(Data(repeating: 7, count: 64))
         let pasteboard = FakePasteboard(text: "")
         let coordinator = makeCoordinator(transport, pasteboard)
@@ -816,11 +813,10 @@ import Testing
             representations: [ClipboardRepresentationRef(uti: "public.png", blobID: blob,
                                                          byteCount: 64)]))
         // Until the fetch has emptied the pasteboard and is waiting on the blob.
-        for _ in 0 ..< 500 where pasteboard.clears == 0 {
-            try await Task.sleep(for: .milliseconds(2))
-        }
+        #expect(await eventually { pasteboard.clears > 0 })
         coordinator.receive(hostItem("the newer words", sequence: 2))
-        try await Task.sleep(for: .milliseconds(400))
+        transport.releaseBlobs()
+        await transport.waitForBlobFetch()
 
         #expect(pasteboard.contents == "the newer words")
         #expect(pasteboard.richWrites.isEmpty)
@@ -829,9 +825,9 @@ import Testing
 
     /// The same fetch must not overwrite something copied on this Mac while it
     /// was waiting on the network.
-    @Test func aMacCopyDuringARichFetchIsNotOverwrittenByIt() async throws {
+    @Test func aMacCopyDuringARichFetchIsNotOverwrittenByIt() async {
         let transport = FakeTransport()
-        transport.blobDelay = .milliseconds(150)
+        transport.holdBlobs()
         let blob = transport.hostBlob(Data(repeating: 9, count: 64))
         let pasteboard = FakePasteboard(text: "")
         let coordinator = makeCoordinator(transport, pasteboard)
@@ -841,12 +837,12 @@ import Testing
             id: "h1", origin: .host, sequence: 1, kind: .rich, byteCount: 64, text: "",
             representations: [ClipboardRepresentationRef(uti: "public.png", blobID: blob,
                                                          byteCount: 64)]))
-        for _ in 0 ..< 500 where pasteboard.clears == 0 {
-            try await Task.sleep(for: .milliseconds(2))
-        }
+        #expect(await eventually { pasteboard.clears > 0 })
         pasteboard.copy("typed here meanwhile")
         coordinator.sampleClipboard()
-        try await Task.sleep(for: .milliseconds(400))
+        transport.releaseBlobs()
+        await transport.waitForBlobFetch()
+        await transport.waitForUpload()
 
         #expect(pasteboard.contents == "typed here meanwhile")
         #expect(pasteboard.richWrites.isEmpty)
@@ -873,15 +869,9 @@ import Testing
 
         pasteboard.copyFile(file)
         coordinator.sampleClipboard()
-        for _ in 0 ..< 500 {
-            if case .failed? = coordinator.state.local?.state { break }
-            try await Task.sleep(for: .milliseconds(2))
-        }
-        guard case .failed? = coordinator.state.local?.state else {
-            Issue.record("the file copy did not fail")
-            coordinator.stop()
-            return
-        }
+        #expect(await eventually {
+            if case .failed? = coordinator.state.local?.state { true } else { false }
+        }, "the file copy did not fail")
 
         #expect(coordinator.requestPaste() == .wait)
         try await Task.sleep(for: .milliseconds(100))
@@ -906,15 +896,9 @@ import Testing
         Data((0 ..< count).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ Int(seed)) })
     }
 
-    /// Yields until the work being waited on has actually happened.
+    /// Waits until the work being waited on has actually happened.
     private func settle(until ready: () -> Bool) async {
-        for _ in 0 ..< 2000 where !ready() {
-            await Task.yield()
-        }
-        // Work that crosses a task group can outlast a yield loop.
-        for _ in 0 ..< 200 where !ready() {
-            try? await Task.sleep(for: .milliseconds(5))
-        }
+        _ = await eventually(ready)
     }
 
     /// A real PNG, so AppKit reads it as a picture.
@@ -1073,7 +1057,7 @@ import Testing
         // The address as a browser would ask for it, not as HTML escaped it.
         #expect(asked.value == ["https://example.com/a.png?x=1&y=2"])
         let written = try #require(pasteboard.richWrites.last)
-        #expect(written.map(\.uti) == ["com.apple.flat-rtfd", "public.html"])
+        try #require(written.map(\.uti) == ["com.apple.flat-rtfd", "public.html"])
         let inlined = String(decoding: written[1].data, as: UTF8.self)
         #expect(inlined.contains("data:image/png;base64,\(picture.base64EncodedString())"))
         #expect(!inlined.contains("https://example.com"))
@@ -1327,7 +1311,8 @@ private func makeCoordinator(_ transport: FakeTransport,
                                offering: offering,
                                samplingInterval: nil,
                                // Never the network from a test.
-                               fetchImage: fetchImage ?? { _ in nil })
+                               fetchImage: fetchImage ?? { _ in nil },
+                               rtfdTimeout: 60)
 }
 
 /// A Crate that keeps its blobs in memory, so a clipboard test can move real
@@ -1593,6 +1578,7 @@ private final class FakePasteboard: ClipboardPasteboard {
 private final class FakeTransport: ClipboardTransporting, @unchecked Sendable {
     private let lock = NSLock()
     private var recordedUploads: [String] = []
+    private var recordedFileUploads: [ClipboardUploadBody] = []
     private var pendingItem: ClipboardItem?
     private var nextSequence: UInt64 = 0
     private var pollsHandled = 0
@@ -1610,10 +1596,12 @@ private final class FakeTransport: ClipboardTransporting, @unchecked Sendable {
         lock.withLock { recordedUploads }
     }
 
-    private(set) var fileUploads: [ClipboardUploadBody] = []
-    /// How long a blob fetch takes, so a test can put something else in the
-    /// middle of it.
-    var blobDelay: Duration?
+    var fileUploads: [ClipboardUploadBody] {
+        lock.withLock { recordedFileUploads }
+    }
+
+    private var holdsBlobs = false
+    private var blobFetchesEnded = 0
     private var eventFailures: [ClipboardTransportError] = []
     /// What a rich upload is answered with: false is Windows taking none of
     /// its formats.
@@ -1625,7 +1613,7 @@ private final class FakeTransport: ClipboardTransporting, @unchecked Sendable {
 
     func uploadFile(_ body: ClipboardUploadBody) async throws -> ClipboardUploadReceipt {
         let sequence: UInt64 = lock.withLock {
-            fileUploads.append(body)
+            recordedFileUploads.append(body)
             nextSequence += 1
             return nextSequence
         }
@@ -1639,11 +1627,25 @@ private final class FakeTransport: ClipboardTransporting, @unchecked Sendable {
     }
 
     func getBlob(id: String, byteCount: UInt64) async throws -> Data {
-        if let blobDelay { try await Task.sleep(for: blobDelay) }
+        defer { lock.withLock { blobFetchesEnded += 1 } }
+        // Sleeps for the reason `events(after:)` does: a cancelled request ends.
+        while lock.withLock({ holdsBlobs }) {
+            try await Task.sleep(for: .milliseconds(2))
+        }
         guard let bytes = blob(id), UInt64(bytes.count) == byteCount else {
             throw ClipboardTransportError.invalidPayload
         }
         return bytes
+    }
+
+    /// Keeps every blob fetch waiting until `releaseBlobs()`, so a test can put
+    /// something else in the middle of one.
+    func holdBlobs() {
+        lock.withLock { holdsBlobs = true }
+    }
+
+    func releaseBlobs() {
+        lock.withLock { holdsBlobs = false }
     }
 
     /// Puts bytes in the host's store, as a copy made on Windows would.
@@ -1738,12 +1740,15 @@ private final class FakeTransport: ClipboardTransporting, @unchecked Sendable {
         await settle { self.lock.withLock { self.pollsHandled >= count } }
     }
 
+    /// Waits for a blob fetch to finish, whether it answered or was cancelled.
+    func waitForBlobFetch() async {
+        await settle { self.lock.withLock { self.blobFetchesEnded > 0 } }
+    }
+
     /// Waits for a condition, then gives the coordinator's own tasks a few
     /// turns to finish reacting to it.
     private func settle(_ condition: @Sendable () -> Bool) async {
-        for _ in 0..<500 where !condition() {
-            try? await Task.sleep(for: .milliseconds(2))
-        }
+        _ = await eventually(condition)
         try? await Task.sleep(for: .milliseconds(20))
     }
 }

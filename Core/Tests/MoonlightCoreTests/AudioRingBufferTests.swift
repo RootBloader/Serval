@@ -175,13 +175,18 @@ private final class StressVerdict: Sendable {
         var expected = 0
         var damaged = false
         var buffer = [Float](repeating: .nan, count: 6)
-        let deadline = ContinuousClock.now + .seconds(20)
+        // A lost frame at the very end, or a ring that jams, leaves the consumer
+        // waiting on nothing. The limit restarts with every frame that arrives,
+        // so a busy machine makes this test slow without failing it.
+        let longestStall = Duration.seconds(30)
+        var deadline = ContinuousClock.now + longestStall
         while expected < totalFrames, !damaged, ContinuousClock.now < deadline {
             let count = buffer.withUnsafeMutableBufferPointer { ring.read(into: $0) }
             if count == 0 {
                 sched_yield()
                 continue
             }
+            deadline = ContinuousClock.now + longestStall
             if count % 2 != 0 { damaged = true; break }
             var index = 0
             while index < count {
