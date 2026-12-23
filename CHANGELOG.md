@@ -4,6 +4,8 @@ What changes in each version of Serval, newest first.
 
 ## [Unreleased]
 
+- A controller no longer stops responding after the input queue fills. Its sticks and triggers could stay stuck until the next button press.
+
 ## [1.10.9] - 2026-12-22
 
 Serval streams a Windows PC's desktop and games to an Apple silicon Mac. It needs macOS 27 or later, and [Caracal](https://github.com/RootBloader/Caracal) on the PC.
