@@ -142,6 +142,9 @@ public final class StreamClipboardCoordinator {
     /// Fetches a picture a copied page names by address. The web, except in
     /// tests.
     private let fetchImage: ClipboardImageFetcher.Fetch
+    /// How long AppKit may take to put a copy's pictures into rich text. Longer
+    /// in tests, where a busy machine can need more than the app allows.
+    private let rtfdTimeout: TimeInterval
     /// This Mac, named for the pill when the item travelled from here.
     private let sourceName: String
     /// The PC, named for the pill when the item travelled from there. The two
@@ -194,9 +197,11 @@ public final class StreamClipboardCoordinator {
                 crate: CrateTransfer? = nil,
                 offering: (any CrateFileOffering)? = nil,
                 samplingInterval: Duration? = StreamClipboardCoordinator.samplingInterval,
-                fetchImage: @escaping ClipboardImageFetcher.Fetch = ClipboardImageFetcher.web) {
+                fetchImage: @escaping ClipboardImageFetcher.Fetch = ClipboardImageFetcher.web,
+                rtfdTimeout: TimeInterval = ClipboardHTML.rtfdTimeout) {
         self.transport = transport
         self.fetchImage = fetchImage
+        self.rtfdTimeout = rtfdTimeout
         self.crate = crate
         self.offering = offering
         self.pasteboard = pasteboard
@@ -660,7 +665,7 @@ public final class StreamClipboardCoordinator {
 
         var result = carried
         result[index] = ClipboardRepresentation(uti: "public.html", data: Data(html.utf8))
-        if let rtfd = ClipboardHTML.rtfd(fromHTML: result[index].data) {
+        if let rtfd = ClipboardHTML.rtfd(fromHTML: result[index].data, timeout: rtfdTimeout) {
             result.insert(ClipboardRepresentation(uti: "com.apple.flat-rtfd", data: rtfd), at: 0)
         }
         ServalLog.event(.clipboardReceived,

@@ -1057,7 +1057,7 @@ import Testing
         // The address as a browser would ask for it, not as HTML escaped it.
         #expect(asked.value == ["https://example.com/a.png?x=1&y=2"])
         let written = try #require(pasteboard.richWrites.last)
-        #expect(written.map(\.uti) == ["com.apple.flat-rtfd", "public.html"])
+        try #require(written.map(\.uti) == ["com.apple.flat-rtfd", "public.html"])
         let inlined = String(decoding: written[1].data, as: UTF8.self)
         #expect(inlined.contains("data:image/png;base64,\(picture.base64EncodedString())"))
         #expect(!inlined.contains("https://example.com"))
@@ -1311,7 +1311,8 @@ private func makeCoordinator(_ transport: FakeTransport,
                                offering: offering,
                                samplingInterval: nil,
                                // Never the network from a test.
-                               fetchImage: fetchImage ?? { _ in nil })
+                               fetchImage: fetchImage ?? { _ in nil },
+                               rtfdTimeout: 60)
 }
 
 /// A Crate that keeps its blobs in memory, so a clipboard test can move real

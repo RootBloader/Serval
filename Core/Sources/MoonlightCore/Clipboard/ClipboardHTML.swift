@@ -94,6 +94,9 @@ public enum ClipboardHTML {
         return nil
     }
 
+    /// Seconds the app gives AppKit to read a copy's HTML.
+    public static let rtfdTimeout: TimeInterval = 3
+
     /// The HTML as flat RTFD, the rich text with embedded pictures that
     /// TextEdit and Notes read first, or nil when AppKit cannot read it.
     ///
@@ -103,15 +106,15 @@ public enum ClipboardHTML {
     /// The reader loads every picture the HTML still names by address, on the
     /// main thread, and waits out AppKit's default timeout when one is slow.
     /// Pictures that could not be fetched earlier (SVG, AVIF, anything behind a
-    /// login) are still named, so the wait is capped at 3 s
+    /// login) are still named, so the wait is capped at `timeout`
     /// (`NSTimeoutDocumentOption`, in AppKit's `NSAttributedString.h`).
     @MainActor
-    public static func rtfd(fromHTML data: Data) -> Data? {
+    public static func rtfd(fromHTML data: Data, timeout: TimeInterval) -> Data? {
         guard let text = try? NSAttributedString(
             data: data,
             options: [.documentType: NSAttributedString.DocumentType.html,
                       .characterEncoding: String.Encoding.utf8.rawValue,
-                      .timeout: 3.0 as Double],
+                      .timeout: timeout],
             documentAttributes: nil),
             text.length > 0 else { return nil }
         return text.rtfd(from: NSRange(location: 0, length: text.length), documentAttributes: [:])
