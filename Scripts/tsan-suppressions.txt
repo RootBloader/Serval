@@ -1,0 +1,7 @@
+# Reports ThreadSanitizer gets wrong. Name the narrowest function that works and
+# say why it isn't a race.
+
+# AVAudioPCMBuffer hands freed sample memory to the next buffer in a way
+# ThreadSanitizer can't see. Two tests that each fill their own buffer, one after
+# the other on different threads, then look like two writes to one buffer.
+race:MicrophoneCaptureTests.buffer(

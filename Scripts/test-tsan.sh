@@ -28,7 +28,7 @@ find "${T%/}" -maxdepth 1 \( -name 'serval-hosts-*' -o -name 'serval-identity-*'
 
 # halt_on_error=0 so TSan reports every distinct race in one pass rather than
 # stopping at the first; the run still exits nonzero if any fired.
-export TSAN_OPTIONS="halt_on_error=0:second_deadlock_stack=1"
+export TSAN_OPTIONS="halt_on_error=0:second_deadlock_stack=1:suppressions='$PWD/../Scripts/tsan-suppressions.txt'"
 
 echo "== Core tests under ThreadSanitizer =="
 if [ -d "$DEVDIR/Platforms" ]; then
