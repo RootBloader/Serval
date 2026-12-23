@@ -4,6 +4,26 @@ Serval is a macOS game-streaming client. It streams the desktop of a Windows PC 
 
 Serval needs macOS 27 or later on an Apple silicon Mac. Caracal needs 64-bit Windows 10 or 11.
 
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center" colspan="6"><a href="screenshots/cursor.gif"><img src="screenshots/cursor.gif" alt="The pointer crossing between a Windows stream and the Mac desktop"></a><br><b>Caracal Cursor</b></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="6"><a href="screenshots/clipboard.gif"><img src="screenshots/clipboard.gif" alt="Text pasted from the Mac into Notepad, then a folder pasted from Windows into Finder"></a><br><b>Caracal Clipboard + Crate</b></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="3" width="50%"><a href="screenshots/host.png"><img src="screenshots/host.png" alt="Host page with Quick settings"></a><br><b>Host</b></td>
+    <td align="center" colspan="3" width="50%"><a href="screenshots/stream.png"><img src="screenshots/stream.png" alt="Stream settings"></a><br><b>Stream</b></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2" width="33%"><a href="screenshots/controls.png"><img src="screenshots/controls.png" alt="Controls settings"></a><br><b>Controls</b></td>
+    <td align="center" colspan="2" width="33%"><a href="screenshots/editing-shortcuts.png"><img src="screenshots/editing-shortcuts.png" alt="Editing Shortcuts settings"></a><br><b>Editing Shortcuts</b></td>
+    <td align="center" colspan="2" width="33%"><a href="screenshots/extensions.png"><img src="screenshots/extensions.png" alt="Extensions settings"></a><br><b>Extensions</b></td>
+  </tr>
+</table>
+
 ## Getting started
 
 1. Install Caracal on the PC. [Its README](https://github.com/RootBloader/Caracal#installing) covers the installer and the optional drivers for controllers and audio.
