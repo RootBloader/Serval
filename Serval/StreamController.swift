@@ -666,6 +666,8 @@ final class StreamController {
     /// Watches the display's EDR headroom and the layer's own dynamic range at
     /// 60 Hz, which the 1 Hz sample cannot resolve. Advanced Profiling only.
     private let displayColorProbe = DisplayColorProbe()
+    /// The headroom of the screen the stream is on, and which screen that was.
+    private var settledHeadroom = (display: CGDirectDisplayID(0), value: SettledHeadroom())
     private var activity: NSObjectProtocol?
     /// Foreground-grade scheduling held only while an inactive stream owns the
     /// pointer through Caracal hover capture.
@@ -835,7 +837,8 @@ final class StreamController {
         self.isCursorHandoffEnabled = inputPreferences.caracalCursor
         // A preference rather than anything the host decides, so the
         // provisional plan's value is the final one.
-        self.video = VideoToolboxRenderer(vSyncEnabled: plan.settings.vSyncEnabled)
+        self.video = VideoToolboxRenderer(vSyncEnabled: plan.settings.vSyncEnabled,
+                                          exactHDR: StreamPreferences.shared.caracalColor)
         self.session = StreamSession(video: video, audio: audio)
         // Resolved once, for this host, rather than looked up per keystroke.
         // Changing a binding mid-stream is not a case worth carrying: Settings
@@ -1118,17 +1121,12 @@ final class StreamController {
             // the other half of the soft-picture defect, invisible from here.
             // The cost is the host's desktop resizing for the length of the
             // session, which is the accepted trade.
-            // Caracal Color is resolved here, not when its toggle was set. The
-            // switch can be turned on beside an external display and the
-            // stream then launched on the built-in, so the display the stream
-            // actually opens on is the one that decides, read live.
-            let preferences = StreamPreferences.shared
-            let whiteLevel = preferences.caracalColorWhiteLevel(
-                for: targetScreen,
+            let whiteLevel = StreamPreferences.shared.caracalColorWhiteLevel(
                 requestsHDR: settings.requestsHDR)
             let request = LaunchRequest(settings: settings, remoteInputKey: key,
                                         optimizeGameSettings: true,
-                                        sdrWhiteLevelNits: whiteLevel)
+                                        sdrWhiteLevelNits: whiteLevel,
+                                        hdrPeakNits: whiteLevel == nil ? nil : await displayPeakNits())
             // Never the query itself: it carries the RTSP key.
             requestStarted = .now
             let reply = resuming
@@ -2891,7 +2889,44 @@ final class StreamController {
             layerRangeDisagreements: probe.layerDisagreements,
             color: colorSample)
         diagnostics?.record(statistics)
+        rememberHeadroom()
         evaluatePerformanceWarning()
+    }
+
+    /// The brightest level the display can show right now, or nil when it
+    /// can't be told. Takes 150 to 400 ms.
+    private func displayPeakNits() async -> Int? {
+        let screen = targetScreen
+        let showsHDR = StreamPreferences.shared.resolveDisplayHDRCapability(screen)
+        // Nothing above SDR white fits on a display that's in SDR, whatever it
+        // reached the last time it was in HDR.
+        let remembered = showsHDR ? StreamPreferences.shared.settledHeadroom(for: screen) : 1
+        var headroom = remembered
+        // A stream sized for another display opens there later, out of reach.
+        if showsHDR, let window = presentationWindow, window.screen == screen,
+           let settled = await HeadroomProbe.settledHeadroom(in: window) {
+            headroom = settled
+        }
+        let nits = headroom.map(VideoToolboxRenderer.exactPeakNits(headroom:))
+        ServalLog.event(.hdrPeak, nits.map { "display peak \($0) nits, asking the host to report it" }
+            ?? "display peak not known yet, leaving the host's default")
+        return nits
+    }
+
+    /// Records how bright this display gets once HDR is on it, for the next
+    /// stream on a display that's slow to get there. Runs once a second.
+    private func rememberHeadroom() {
+        guard video.isStreamingHDR, let screen = input.window?.screen else {
+            settledHeadroom.value = SettledHeadroom()
+            return
+        }
+        if settledHeadroom.display != screen.displayID {
+            settledHeadroom = (screen.displayID, SettledHeadroom())
+        }
+        if let headroom = settledHeadroom.value.note(
+            Double(screen.maximumExtendedDynamicRangeColorComponentValue)) {
+            StreamPreferences.shared.rememberSettledHeadroom(headroom, for: screen)
+        }
     }
 
     /// Writes the second's colour-path events into the stream log, each

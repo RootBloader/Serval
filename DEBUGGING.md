@@ -154,19 +154,33 @@ in the tape.
 | `HDR-T01` | Colour-path change inside a stream. Profiling only | `StreamController.logColorEvents` | session |
 | `HDR-L01` | Decoded-luma reading. Profiling only | same | session |
 | `HDR-P01` | The host pushed an HDR mode change | `VideoToolboxRenderer` | session |
+| `HDR-P02` | The display peak sent with the launch, or that it isn't known yet | `StreamController.displayPeakNits` | session |
 | `HDR-M01` | HDR mastering metadata accepted (and after how many rejected reads) | `VideoToolboxRenderer` | session |
 | `HDR-M02` | Metadata rejected for zero mastering luminance; once per run of rejections, retried each second | `VideoToolboxRenderer` | session |
 
-`HDR-R01`'s `pqNormalised` false means an Apple panel, where nothing is sent;
-true with `sdrWhiteNits` 0 means the feature is off or the stream is SDR.
-`stream.hdrReferenceWhiteNits` (80 to 480, no UI) overrides the default 200
-nits. One PC measured composited SDR white at 1.022x the pin, which an override
-of 196 cancels:
+`HDR-R01`'s `sdrWhiteNits` is the Windows SDR brightness Caracal Color asks
+for. 0 means it's off or the stream is SDR. The default is 203 nits, the PQ
+level macOS puts on SDR white when it doesn't tone-map. Windows takes steps of
+4, so the host logs 204. `stream.hdrReferenceWhiteNits` (80 to 480, no UI)
+overrides it:
 
 ```bash
-defaults write com.rootbloader.serval stream.hdrReferenceWhiteNits -int 196
+defaults write com.rootbloader.serval stream.hdrReferenceWhiteNits -int 200
 defaults delete com.rootbloader.serval stream.hdrReferenceWhiteNits
 ```
+
+`HDR-P02`'s peak is the display's HDR headroom times 203, at its current
+brightness. Serval puts one black HDR point on screen and waits up to 400 ms for
+the headroom to settle. A built-in display takes about two seconds, and a window
+that's covered never raises it from its resting 1.2. In both cases Serval sends
+what the last HDR stream reached, kept per display in
+`stream.settledHeadroom`. The host clamps it to 400 to 2000 nits, and the
+virtual display keeps it until the stream ends. Turning the brightness up
+during a stream lowers the headroom, and highlights above it are cut off.
+
+macOS doesn't tell a running app that HDR was switched off for a display, so
+Serval goes on asking for HDR there until it's restarted. White and everything
+under it stay right. Highlights above white are cut off.
 
 ## HOST, discovery and reachability
 

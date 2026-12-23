@@ -101,7 +101,23 @@ public final class VideoToolboxRenderer: VideoRenderer {
     /// main actor. Frames go through ``videoRenderer``, the supported
     /// background-thread sink for this layer. Handing the layer reference out
     /// is what the property is for.
-    public nonisolated(unsafe) let displayLayer: AVSampleBufferDisplayLayer
+    public var displayLayer: AVSampleBufferDisplayLayer { streamLayer }
+    private nonisolated(unsafe) let streamLayer: StreamLayer
+
+    /// The Windows SDR brightness that puts Windows' white on SDR white when
+    /// ``exactHDR`` is on.
+    public static let exactReferenceWhiteNits = StreamLayer.pqReferenceWhiteNits
+
+    /// The brightest PQ level ``exactHDR`` shows without clipping, on a
+    /// display with this much headroom.
+    public static func exactPeakNits(headroom: Double) -> Int {
+        Int((headroom * Double(exactReferenceWhiteNits)).rounded())
+    }
+
+    /// Whether a 10-bit stream bypasses the system's tone curve. SDR frames in
+    /// that stream take the same path, so a host that switches between the two
+    /// never switches layers.
+    private let exactHDR: Bool
 
     /// Frame counters, cheap enough for a HUD to poll every refresh.
     public var statistics: VideoStatistics { counters.snapshot() }
@@ -344,11 +360,12 @@ public final class VideoToolboxRenderer: VideoRenderer {
     /// belongs. Nothing else here needs it, and nothing on the frame path
     /// touches the layer itself.
     @MainActor
-    public init(vSyncEnabled: Bool = false) {
+    public init(vSyncEnabled: Bool = false, exactHDR: Bool = false) {
+        self.exactHDR = exactHDR
         let tape = ColorTape()
         colorTape = tape
         lumaProbe = DecodedLumaProbe(tape: tape)
-        let layer = AVSampleBufferDisplayLayer()
+        let layer = StreamLayer.make()
         layer.videoGravity = .resizeAspect
         // Decoded video is opaque by construction, and `CALayer` defaults this
         // to false, so the compositor was told every frame might carry alpha and
@@ -356,7 +373,7 @@ public final class VideoToolboxRenderer: VideoRenderer {
         // by handing the layer straight to the display, but a windowed stream is
         // composited with the rest of the desktop and pays it on every frame.
         layer.isOpaque = true
-        displayLayer = layer
+        streamLayer = layer
         let renderer = layer.sampleBufferRenderer
         videoRenderer = renderer
         let counters = VideoCounters()
@@ -366,6 +383,7 @@ public final class VideoToolboxRenderer: VideoRenderer {
         let firstFrameSignal = FirstFrameSignal()
         self.firstFrameSignal = firstFrameSignal
         presenter = DisplayLinkPresenter(renderer: renderer,
+                                         exact: ExactPresenter(layer: layer.exact),
                                          counters: counters,
                                          recovery: recovery,
                                          colorTape: tape,
@@ -409,6 +427,7 @@ public final class VideoToolboxRenderer: VideoRenderer {
         lumaProbe.beginSession()
         resetColorimetry()
         layerWantsEDR = codec.bitDepth >= 10
+        presenter.setExact(exactHDR && layerWantsEDR)
         applyLayerDynamicRange()
         return true
     }
@@ -431,8 +450,7 @@ public final class VideoToolboxRenderer: VideoRenderer {
     /// value exists to dim a layer so it coexists politely with other
     /// composited content, which is the opposite of what a stream wants, and
     /// the header names a fullscreen layer as the case for setting `.high`
-    /// explicitly. `toneMapMode` stays `.automatic`; tone mapping is what
-    /// fits PQ into the display's headroom and is not ours to do.
+    /// explicitly.
     ///
     /// Committed on the main thread, for the reason the earlier EDR opt-in was
     /// fixed for: a Core Animation write from a thread with no runloop sits in
@@ -441,10 +459,12 @@ public final class VideoToolboxRenderer: VideoRenderer {
     /// the hop costs nothing.
     private func applyLayerDynamicRange() {
         let wantsEDR = layerWantsEDR
-        nonisolated(unsafe) let layer = displayLayer
+        let showsExact = exactHDR && wantsEDR
+        nonisolated(unsafe) let layer = streamLayer
         let apply: @Sendable () -> Void = {
             MainActor.assumeIsolated {
                 layer.preferredDynamicRange = wantsEDR ? .high : .standard
+                layer.exact.isHidden = !showsExact
             }
         }
         if Thread.isMainThread { apply() } else { DispatchQueue.main.async(execute: apply) }
@@ -1287,6 +1307,8 @@ fileprivate final class DisplayLinkPresenter: @unchecked Sendable {
 
     private static let maximumPendingFrames = 3
     private nonisolated(unsafe) let renderer: AVSampleBufferVideoRenderer
+    private let exact: ExactPresenter
+    private let showsExact = Atomic<Bool>(false)
     private let counters: VideoCounters
     private let recovery: PresentationRecovery
     private let colorTape: ColorTape
@@ -1318,12 +1340,14 @@ fileprivate final class DisplayLinkPresenter: @unchecked Sendable {
 
 
     init(renderer: AVSampleBufferVideoRenderer,
+         exact: ExactPresenter,
          counters: VideoCounters,
          recovery: PresentationRecovery,
          colorTape: ColorTape,
          vSyncEnabled: Bool,
          firstFramePresented: @escaping @Sendable () -> Void) {
         self.renderer = renderer
+        self.exact = exact
         self.counters = counters
         self.recovery = recovery
         self.colorTape = colorTape
@@ -1378,6 +1402,12 @@ fileprivate final class DisplayLinkPresenter: @unchecked Sendable {
         }
     }
 
+    /// Set between streams, while no frame is being presented.
+    func setExact(_ on: Bool) {
+        showsExact.store(on, ordering: .releasing)
+        if !on { presentationQueue.async { [exact] in exact.clear() } }
+    }
+
     func start() {
         queueState.withLock {
             $0.frames.removeAll()
@@ -1402,6 +1432,7 @@ fileprivate final class DisplayLinkPresenter: @unchecked Sendable {
             $0.tickOutputHostTime = 0
             pendingFrameCount.store(0, ordering: .relaxed)
         }
+        presentationQueue.async { [exact] in exact.releaseFrames() }
         linkLock.lock()
         stopLinkLocked()
         linkLock.unlock()
@@ -1528,25 +1559,10 @@ fileprivate final class DisplayLinkPresenter: @unchecked Sendable {
         let (frame, outputHostTime, discarded) = admitted
         counters.countDropped(discarded)
 
-        guard let sample = MoonlightDisplaySample.make(
-            imageBuffer: frame.imageBuffer,
-            formatDescription: frame.formatDescription) else {
-            ServalLog.failure(.videoSampleFailed, "could not create paced display sample")
-            counters.countDropped()
-            return true
-        }
-
-        var rendererError: NSError?
-        if ServalVideoRendererFailed(renderer, &rendererError) {
-            let reason = rendererError?.localizedDescription ?? "no error given"
-            ServalLog.failure(.videoRendererFailed, "paced display renderer failed: \(reason)")
-            colorTape.note(.flush,
-                           "renderer failed: \(reason)",
-                           atNanoseconds: monotonicNanoseconds())
-            ServalVideoRendererFlush(renderer)
-            counters.countDropped()
-            recovery.needsIDR.store(true, ordering: .releasing)
-            return true
+        var sample: CMSampleBuffer?
+        if !showsExact.load(ordering: .acquiring) {
+            guard let ready = readySample(for: frame) else { return true }
+            sample = ready
         }
         // The sample is marked DisplayImmediately, but only after this presenter
         // has admitted one frame for the current display tick. AVFoundation
@@ -1561,7 +1577,14 @@ fileprivate final class DisplayLinkPresenter: @unchecked Sendable {
                     ? machDeltaNanoseconds(later: enqueueHostTime, earlier: outputHostTime)
                     : 0)
         }
-        ServalVideoRendererEnqueue(renderer, sample)
+        if let sample {
+            ServalVideoRendererEnqueue(renderer, sample)
+        } else if !exact.present(frame.imageBuffer) {
+            signposter.endInterval("enqueue", interval)
+            ServalLog.failure(.videoSampleFailed, "decoded frame has no surface to show")
+            counters.countDropped()
+            return true
+        }
         signposter.endInterval("enqueue", interval)
         if !firstFrameReported.exchange(true, ordering: .acquiringAndReleasing) {
             firstFramePresented()
@@ -1574,6 +1597,32 @@ fileprivate final class DisplayLinkPresenter: @unchecked Sendable {
                         hostMilliseconds: frame.hostProcessingMilliseconds)
         counters.countDecoded()
         return true
+    }
+
+    /// The frame as a display sample, or nil when it can't be shown. A failed
+    /// renderer is flushed and asks for an IDR.
+    private func readySample(for frame: PendingFrame) -> CMSampleBuffer? {
+        guard let sample = MoonlightDisplaySample.make(
+            imageBuffer: frame.imageBuffer,
+            formatDescription: frame.formatDescription) else {
+            ServalLog.failure(.videoSampleFailed, "could not create paced display sample")
+            counters.countDropped()
+            return nil
+        }
+
+        var rendererError: NSError?
+        if ServalVideoRendererFailed(renderer, &rendererError) {
+            let reason = rendererError?.localizedDescription ?? "no error given"
+            ServalLog.failure(.videoRendererFailed, "paced display renderer failed: \(reason)")
+            colorTape.note(.flush,
+                           "renderer failed: \(reason)",
+                           atNanoseconds: monotonicNanoseconds())
+            ServalVideoRendererFlush(renderer)
+            counters.countDropped()
+            recovery.needsIDR.store(true, ordering: .releasing)
+            return nil
+        }
+        return sample
     }
 
     private func makeLink(displayID: CGDirectDisplayID?) -> CVDisplayLink? {

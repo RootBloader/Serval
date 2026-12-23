@@ -10,6 +10,9 @@ What changes in each version of Serval, newest first.
 - A stereo microphone chosen in Serval no longer loses its second channel when the Mac's default input is mono.
 - SDR streams always decode with the sRGB curve Windows draws with. With Caracal Color off, mid-grey showed about 12% too dark.
 - Caracal Color no longer sends the Mac display's colour profile to Windows. It made colour-managed apps shift their colours: on a P3 display, pure red in Edge arrived as EA3323.
+- With Caracal Color on, HDR streams show at the brightness Windows drew them. macOS applied its video tone curve, which on one display made a 100-nit grey 24% too bright and dimmed a 1000-nit highlight by 28%.
+- With Caracal Color on, Serval tells the host how bright this display can get at its current brightness setting. Apps that follow the display's peak, such as Edge, fit their highlights under it. A game with a fixed peak of its own can still go over, and that part is cut off.
+- Caracal Color works on Apple displays. It used to leave the Windows SDR brightness alone there.
 
 ## [1.10.9] - 2026-12-22
 

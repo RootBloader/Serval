@@ -70,6 +70,8 @@ static inline CVReturn ServalDisplayLinkStop(CVDisplayLinkRef _Nonnull displayLi
 
 #ifdef __OBJC__
 #import <AVFoundation/AVFoundation.h>
+#import <IOSurface/IOSurface.h>
+#import <QuartzCore/QuartzCore.h>
 
 /// `AVSampleBufferVideoRenderer.h` marks direct `-enqueueSampleBuffer:`,
 /// `-flush`, `-status`, and `-error` deprecated under `#if defined(__swift__)`
@@ -96,6 +98,17 @@ static inline bool ServalVideoRendererFailed(AVSampleBufferVideoRenderer * _Nonn
         *errorOut = renderer.error;
     }
     return true;
+}
+
+/// Swift keeps `CALayer` on the main actor. Core Animation takes an explicit
+/// transaction from any thread, and the presentation queue has no run loop to
+/// commit an implicit one, so it's flushed here.
+static inline void ServalLayerShowSurface(CALayer * _Nonnull layer, IOSurfaceRef _Nullable surface) {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    layer.contents = (__bridge id)surface;
+    [CATransaction commit];
+    [CATransaction flush];
 }
 #endif
 

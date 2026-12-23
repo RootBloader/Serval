@@ -1870,12 +1870,8 @@ final class AppModel {
                 // picture — but this is what identifies it in a log.
                 "screenChanges": AppDelegate.screenParameterChanges,
                 "csName": (targetScreen?.displayID).flatMap { CGDisplayCopyColorSpace($0).name as String? } ?? "nil",
-                // Caracal Color: whether this display is one macOS normalises PQ
-                // for, and the level the host was asked for. A washed-out white
-                // report is diagnosed from these two plus `screen` above.
-                "pqNormalised": preferences.displayNormalisesPQ(targetScreen),
+                // The SDR white level Caracal Color asks the host for in HDR.
                 "sdrWhiteNits": preferences.caracalColorWhiteLevel(
-                    for: targetScreen,
                     requestsHDR: preferences.hdrMode != .off) ?? 0,
             ])
         }
