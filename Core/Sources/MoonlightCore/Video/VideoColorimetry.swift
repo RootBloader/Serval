@@ -424,34 +424,3 @@ public enum VideoFormatNegotiation {
         return result
     }
 }
-
-/// How macOS puts PQ on a particular display, which decides whether a client
-/// can name one SDR white level that will match.
-///
-/// Two behaviours, measured on an Apple silicon Mac with an external HDR
-/// monitor attached:
-///
-/// - **Normalised.** For a display macOS has no calibration for — any
-///   third-party HDR monitor — it emits PQ and normalises against a fixed
-///   reference white. One value lands streamed white on SDR white and stays
-///   there at every brightness, because the divisor cannot be derived from a
-///   panel the system knows nothing about.
-/// - **Absolute.** For a panel whose luminance macOS drives directly, PQ is
-///   composited near-absolutely. The matching level is then the display's own
-///   SDR white in nits, which moves with the brightness slider: around 280 on
-///   the Air at half brightness, and past the 480 Windows accepts at full. No
-///   public API reports it, so there is nothing to send.
-public enum DisplayPQHandling: Sendable, Equatable {
-    case normalised
-    case absolute
-
-    /// Apple's PNP vendor ID, three five-bit letters: "APP". Checked against a
-    /// Dell display, which packs "DEL" as `0x10ac`.
-    static let appleVendorID: UInt32 = 0x610
-
-    /// Apple external panels are reported to composite absolutely like the
-    /// built-in, so the vendor is what decides rather than "is it internal".
-    public static func forDisplay(isBuiltin: Bool, vendorID: UInt32) -> DisplayPQHandling {
-        (isBuiltin || vendorID == appleVendorID) ? .absolute : .normalised
-    }
-}

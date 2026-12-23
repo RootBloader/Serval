@@ -411,6 +411,27 @@ private func timing(frame: Int, presentationUs: UInt64) -> VideoFrameTiming {
         renderer.cleanup()
     }
 
+    /// Only a 10-bit stream can carry HDR, and only one that asked for exact
+    /// HDR leaves the video layer.
+    @Test(arguments: [(VideoFormat.h265Main10, true, true), (.h265Main10, false, false), (.h265, true, false)])
+    func exactHDRShowsFramesOnItsOwnLayer(format: VideoFormat, exactHDR: Bool, usesExact: Bool) throws {
+        let renderer = VideoToolboxRenderer(exactHDR: exactHDR)
+        let exact = try #require(renderer.displayLayer as? StreamLayer).exact
+        #expect(renderer.setup(format: format, width: 128, height: 128, refreshRate: 60))
+        renderer.start()
+        withVideoBuffers([(.vps, annexB(HEVC.vps)),
+                          (.sps, annexB(HEVC.sps)),
+                          (.pps, annexB(HEVC.pps)),
+                          (.picture, annexB(HEVC.sei) + annexB(HEVC.slice))]) { buffers in
+            #expect(renderer.submit(units: buffers, timing: timing(frame: 1, presentationUs: 16)))
+        }
+        renderer.drain()
+        #expect(renderer.statistics.framesDecoded == 1)
+        #expect(exact.isHidden == !usesExact)
+        #expect((exact.contents != nil) == usesExact)
+        renderer.cleanup()
+    }
+
     @Test func aCorruptFrameAsksForAnIdr() {
         let renderer = VideoToolboxRenderer()
         #expect(renderer.setup(format: .h264, width: 128, height: 128, refreshRate: 60))

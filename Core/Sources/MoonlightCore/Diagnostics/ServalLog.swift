@@ -141,6 +141,8 @@ public enum DiagnosticCode: String, Sendable {
     case colorLuma = "HDR-L01"
     /// The host pushed an HDR-mode change through `setHdrMode`.
     case hdrHostPush = "HDR-P01"
+    /// The display peak Caracal Color sent with the launch request.
+    case hdrPeak = "HDR-P02"
     /// HDR mastering metadata was read and accepted.
     case hdrMetadataAccepted = "HDR-M01"
     /// HDR metadata was rejected for zero mastering luminance.

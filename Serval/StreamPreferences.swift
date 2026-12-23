@@ -78,7 +78,7 @@ enum QualityPreset: String, CaseIterable, Identifiable {
 enum StreamSettingsCopy {
     /// The full story, for Settings > Stream.
     static let caracalColor =
-        "In an HDR stream to a non-Apple display, sets the Windows SDR brightness to the level this Mac expects, so white matches. It's put back when the stream ends. It does nothing for SDR streams or Apple displays."
+        "Shows an HDR stream at the brightness Windows drew it, without the tone curve macOS applies to HDR video, and sets the Windows SDR brightness so white matches this Mac's. Highlights brighter than this display can show are cut off. The Windows setting is put back when the stream ends. SDR streams don't change."
     /// The full story, for Settings > Stream.
     static let caracalMic =
         "Which microphone Caracal Chat sends. It arrives on the PC as the Steam Streaming Microphone, so Discord, games and other apps can use it. The PC needs that driver, which Caracal installs from Steam's files. Mono, like any microphone. Turn it on under Quick settings."
@@ -156,6 +156,8 @@ final class StreamPreferences {
         static let xboxThreeSixtyVoice = "stream.xboxThreeSixtyVoice"
         /// Deliberately has no UI. See ``hdrReferenceWhiteNitsOverride``.
         static let hdrReferenceWhiteNits = "stream.hdrReferenceWhiteNits"
+        /// Settled HDR headroom by display UUID. Measured, never set by hand.
+        static let settledHeadroom = "stream.settledHeadroom"
     }
 
     /// What the window becomes once a stream is actually running. It never
@@ -176,12 +178,9 @@ final class StreamPreferences {
         didSet { defaults.set(advancedProfiling, forKey: Key.advancedProfiling) }
     }
 
-    /// Whether the host is told what SDR white level to render at, so the
-    /// streamed Windows desktop and this Mac's desktop show the same white.
-    ///
-    /// On by default, because it is a correctness fix rather than a taste
-    /// setting, and because ``displayNormalisesPQ(_:)`` already stops it
-    /// applying anywhere the value is not known to be right.
+    /// Whether an HDR stream is shown at the levels Windows drew it, with the
+    /// host told which SDR white level to render at so both desktops show the
+    /// same white. Off goes back to the system's tone curve for video.
     var caracalColor: Bool {
         didSet { defaults.set(caracalColor, forKey: Key.caracalColor) }
     }
@@ -213,17 +212,17 @@ final class StreamPreferences {
         didSet { defaults.set(xboxThreeSixtyVoice, forKey: Key.xboxThreeSixtyVoice) }
     }
 
-    /// A hand-set replacement for ``normalisedPQReferenceWhiteNits``, absent
-    /// unless someone writes it.
+    /// A hand-set replacement for the white level Caracal Color asks for,
+    /// absent unless someone writes it.
     ///
     /// No UI, on purpose. A brightness control for the streamed desktop would
     /// be a setting whose only correct value is one the app can compute, so
-    /// exposing it invites people to hand-correct a mis-classified display and
-    /// then carry that correction into setups where it is wrong. As a defaults
+    /// exposing it invites people to hand-correct one display and then carry
+    /// that correction into setups where it is wrong. As a defaults
     /// key it costs nothing and means the first report from a panel that
     /// disagrees is diagnosed with one `defaults write` instead of a build.
     ///
-    ///     defaults write com.rootbloader.serval stream.hdrReferenceWhiteNits -int 203
+    ///     defaults write com.rootbloader.serval stream.hdrReferenceWhiteNits -int 200
     var hdrReferenceWhiteNitsOverride: Int? {
         guard defaults.object(forKey: Key.hdrReferenceWhiteNits) != nil else { return nil }
         let raw = defaults.integer(forKey: Key.hdrReferenceWhiteNits)
@@ -646,72 +645,29 @@ final class StreamPreferences {
 
     // MARK: - Caracal Color
 
-    /// The PQ luminance macOS maps to SDR white on a display it normalises,
-    /// which is what Windows must render its desktop white at for the two to
-    /// match. See ``displayNormalisesPQ(_:)`` for which displays that covers.
+    /// The SDR white level to ask the host for, or nil when there's none to
+    /// ask for. Windows has no SDR white level outside HDR mode.
     ///
-    /// Measured two independent ways on the same display. A synthetic PQ ramp
-    /// composited through `AVSampleBufferDisplayLayer` put the divisor at
-    /// 200.13 nits, constant to ±1.1 across a 40× range of encoded levels,
-    /// across nine brightness settings, and across two granted headrooms
-    /// differing by 2.77×. Then through the real stream: with Windows pinned
-    /// here, a streamed white patch and a native SDR white patch placed edge to
-    /// edge showed no visible seam.
-    ///
-    /// Not 203, which is BT.2408's content-side reference white and CoreImage's
-    /// *offscreen* PQ decode; the on-screen compositor measured 200. The 1.5%
-    /// between them is 0.02 stops, so either ships fine. Not 100, which is
-    /// AppKit's headroom-model floor in `potential = peak / 100` and a
-    /// different constant for a different job — encoding at 100 renders the
-    /// streamed desktop a full stop dark.
-    ///
-    /// Expected to hold for every normalised display rather than just the one
-    /// measured, because macOS normalises *because* it has no calibration for
-    /// the panel: a divisor it cannot derive from the display must be a
-    /// compositor constant. `stream.hdrReferenceWhiteNits` overrides it if a
-    /// panel ever disagrees.
-    static let normalisedPQReferenceWhiteNits = 200
-
-    /// Whether macOS normalises PQ against a fixed reference white on this
-    /// screen, which decides whether Caracal Color has a constant to send.
-    ///
-    /// Two behaviours, both measured:
-    ///
-    /// - **Third-party HDR display.** macOS emits PQ to a panel it has not
-    ///   calibrated and normalises against a fixed divisor, so one value lands
-    ///   streamed white on SDR white and stays there at every brightness.
-    /// - **Apple panel.** macOS drives the panel's absolute luminance and
-    ///   composites PQ near-absolutely, so the matching value is the display's
-    ///   current SDR white in nits and moves with the brightness slider. On an
-    ///   M2 Air at half brightness that was around 280 nits; at full brightness
-    ///   it exceeded the 480 nits Windows can be set to at all. Tracking it
-    ///   would need SDR white in nits, which no public API reports, so Caracal
-    ///   Color stays out of the way here rather than shipping a derivation that
-    ///   would desync in ways nobody could debug.
-    ///
-    /// The rule itself is ``DisplayPQHandling/forDisplay(isBuiltin:vendorID:)``,
-    /// in Core so it can be tested; this only reads the screen. A nil screen
-    /// resolves to `false`, which sends nothing — the safe direction, since a
-    /// value the display does not want is visible and a missing one is what
-    /// happens today.
-    func displayNormalisesPQ(_ screen: NSScreen?) -> Bool {
-        guard let id = screen?.displayID else { return false }
-        return DisplayPQHandling.forDisplay(
-            isBuiltin: CGDisplayIsBuiltin(id) != 0,
-            vendorID: CGDisplayVendorNumber(id)) == .normalised
+    /// The same number suits every display, because the renderer shows PQ
+    /// without the system's tone curve while Caracal Color is on.
+    func caracalColorWhiteLevel(requestsHDR: Bool) -> Int? {
+        guard caracalColor, requestsHDR else { return nil }
+        return hdrReferenceWhiteNitsOverride ?? VideoToolboxRenderer.exactReferenceWhiteNits
     }
 
-    /// The SDR white level to ask the host for, or nil when this stream must
-    /// not ask at all.
-    ///
-    /// Every condition is read live at stream start rather than when the
-    /// toggle was set: the setting can be switched on beside an external
-    /// display and the stream then launched on the built-in, and the answer
-    /// has to follow the display the stream actually opens on.
-    func caracalColorWhiteLevel(for screen: NSScreen?,
-                                requestsHDR: Bool) -> Int? {
-        guard caracalColor, requestsHDR, displayNormalisesPQ(screen) else { return nil }
-        return hdrReferenceWhiteNitsOverride ?? Self.normalisedPQReferenceWhiteNits
+    /// The headroom this display settled at in its last HDR stream, or nil
+    /// before the first one.
+    func settledHeadroom(for screen: NSScreen?) -> Double? {
+        guard let key = screen?.displayUUID else { return nil }
+        return defaults.dictionary(forKey: Key.settledHeadroom)?[key] as? Double
+    }
+
+    func rememberSettledHeadroom(_ headroom: Double, for screen: NSScreen) {
+        guard let key = screen.displayUUID else { return }
+        var known = defaults.dictionary(forKey: Key.settledHeadroom) ?? [:]
+        guard known[key] as? Double != headroom else { return }
+        known[key] = headroom
+        defaults.set(known, forKey: Key.settledHeadroom)
     }
 
     /// The capture size to actually request.
@@ -956,6 +912,13 @@ extension NSScreen {
     /// description does not carry one.
     var displayID: CGDirectDisplayID {
         (deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
+    }
+
+    /// Stays the same when the display is unplugged or the Mac restarts, which
+    /// ``displayID`` doesn't.
+    var displayUUID: String? {
+        guard let uuid = CGDisplayCreateUUIDFromDisplayID(displayID)?.takeRetainedValue() else { return nil }
+        return CFUUIDCreateString(nil, uuid) as String?
     }
 
     /// The panel's own pixel grid, or nil when this display's mode list says

@@ -308,7 +308,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// transition immediately and does not see on-to-off at all. macOS reports
     /// headroom becoming available and not headroom being withdrawn, and the
     /// direction it misses is the harmless one — a stale "HDR available" costs
-    /// a wrong request that tone-maps back to a correct SDR picture, while the
+    /// a wrong request that still shows a correct SDR picture (with Caracal
+    /// Color on, HDR highlights above white are cut off), while the
     /// direction that would cost a user their HDR works.
     private func watchScreenParameters() {
         guard StreamPreferences.shared.advancedProfiling else { return }

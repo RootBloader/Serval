@@ -41,21 +41,32 @@ public struct LaunchRequest: Sendable, Hashable {
     /// so it is the one that has to be sent.
     ///
     /// The client decides whether to send it at all; see
-    /// `StreamPreferences.caracalColorWhiteLevel(for:requestsHDR:)`. Only
+    /// `StreamPreferences.caracalColorWhiteLevel(requestsHDR:)`. Only
     /// meaningful alongside an HDR request: Windows has no SDR white level
     /// while it is not in HDR mode.
     public var sdrWhiteLevelNits: Int?
+
+    /// Caracal Color: the brightest level this display can show, or nil when
+    /// it isn't known yet.
+    ///
+    /// The virtual display reports it to Windows, so apps that follow it fit
+    /// their highlights under it instead of drawing up to the host's 1000-nit
+    /// default and having the top cut off here. The virtual display keeps it
+    /// until it's removed at the end of the stream.
+    public var hdrPeakNits: Int?
 
     public init(settings: StreamSettings,
                 remoteInputKey: RemoteInputKey,
                 optimizeGameSettings: Bool = false,
                 playAudioOnHost: Bool = false,
-                sdrWhiteLevelNits: Int? = nil) {
+                sdrWhiteLevelNits: Int? = nil,
+                hdrPeakNits: Int? = nil) {
         self.settings = settings
         self.remoteInputKey = remoteInputKey
         self.optimizeGameSettings = optimizeGameSettings
         self.playAudioOnHost = playAudioOnHost
         self.sdrWhiteLevelNits = sdrWhiteLevelNits
+        self.hdrPeakNits = hdrPeakNits
     }
 
     /// `WIDTHxHEIGHTxFPS`, the shape both host families parse.
@@ -82,6 +93,9 @@ public struct LaunchRequest: Sendable, Hashable {
         // version-locked to this client anyway.
         + (sdrWhiteLevelNits.map {
             [URLQueryItem(name: "caracalSdrWhiteNits", value: String($0))]
+        } ?? [])
+        + (hdrPeakNits.map {
+            [URLQueryItem(name: "caracalHdrPeakNits", value: String($0))]
         } ?? [])
     }
 

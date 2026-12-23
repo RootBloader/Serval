@@ -88,7 +88,7 @@ It's off until you turn it on, from Quick settings on the host's page or with Co
 
 ## Caracal Color
 
-Caracal Color keeps white the same on both computers in HDR. When the stream opens on a non-Apple display, the host sets the Windows SDR brightness to 200 nits and puts it back when the stream ends. SDR streams don't need it: Serval decodes them with the sRGB curve Windows draws the desktop with. [DEBUGGING.md](DEBUGGING.md#hdr-and-colour) has a command that changes the level.
+macOS applies a tone curve to HDR video, which shows a stream's mid-tones brighter and its highlights darker than Windows drew them. Caracal Color shows HDR streams without it. The host also sets the Windows SDR brightness to 203 nits, so white in Windows matches white on the Mac, and puts it back when the stream ends. Highlights above the display's peak are cut off. [DEBUGGING.md](DEBUGGING.md#hdr-and-colour) has a command that changes the level.
 
 ## Pairing and host settings
 

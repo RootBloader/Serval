@@ -137,9 +137,8 @@ import Testing
                                  sdrWhiteLevelNits: 200)
         #expect(Self.values(with.queryItems)["caracalSdrWhiteNits"] == "200")
 
-        // nil is the client saying this display gets nothing: an Apple panel,
-        // the switch off, or an SDR stream. The item must then be absent
-        // rather than zero, which a host would read as a level to set.
+        // nil means the switch is off or the stream is SDR. The item must then
+        // be absent rather than zero, which a host would read as a level to set.
         let without = LaunchRequest(settings: hdr, remoteInputKey: Self.key,
                                     sdrWhiteLevelNits: nil)
         #expect(Self.values(without.queryItems)["caracalSdrWhiteNits"] == nil)
@@ -154,6 +153,18 @@ import Testing
                                     sdrWhiteLevelNits: 200)
         #expect(Self.values(request.queryItems)["caracalSdrWhiteNits"] == nil)
         #expect(Self.values(request.queryItems)["hdrMode"] == nil)
+    }
+
+    /// The peak rides with HDR like the white level, and an unknown one is left
+    /// out so the host keeps its own default.
+    @Test func theDisplaysPeakIsSentOnlyWhenKnownAndOnlyForHDR() {
+        func peak(hdr: Bool, _ nits: Int?) -> String? {
+            Self.values(LaunchRequest(settings: StreamSettings(requestsHDR: hdr), remoteInputKey: Self.key,
+                                      hdrPeakNits: nits).queryItems)["caracalHdrPeakNits"]
+        }
+        #expect(peak(hdr: true, 729) == "729")
+        #expect(peak(hdr: true, nil) == nil)
+        #expect(peak(hdr: false, 729) == nil)
     }
 
     /// Sending it must not disturb what hosts already require, since a launch
