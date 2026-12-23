@@ -673,9 +673,8 @@ import Testing
         #expect(sent.map(\.kind) == [.acquire])
         #expect(!fixture.controller.isCapturing)
 
-        try await Task.sleep(for: .milliseconds(600))
-
-        #expect(sent.map(\.kind) == [.acquire, .release])
+        #expect(await eventually { sent.count > 1 })
+        try #require(sent.map(\.kind) == [.acquire, .release])
         #expect(sent[1].generation == sent[0].generation)
         #expect(fixture.controller.cursorSync.ownership == .macOS)
         // And the pointer is still taken, on the ordinary input path.
