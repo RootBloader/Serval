@@ -46,6 +46,30 @@ private final class FakeEncoder: OpusEncoding, @unchecked Sendable {
     }
 }
 
+/// Holds the encode thread inside `encode` until the test lets it go.
+private final class HeldEncoder: OpusEncoding, @unchecked Sendable {
+    let entered = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
+    let returned = DispatchSemaphore(value: 0)
+
+    init() {}
+    init(configuration: OpusEncoderConfiguration) throws {}
+
+    func encode(_ frames: UnsafeBufferPointer<Float>,
+                into packet: UnsafeMutableRawBufferPointer) throws -> Int {
+        entered.signal()
+        release.wait()
+        returned.signal()
+        packet[0] = 1
+        return 1
+    }
+
+    func setBitrate(_ bitsPerSecond: Int) {}
+
+    func waitUntilEntered() -> Bool { entered.wait(timeout: .now() + 3) == .success }
+    func waitUntilReturned() -> Bool { returned.wait(timeout: .now() + 3) == .success }
+}
+
 private final class RecordingSink: MicrophonePacketSink, @unchecked Sendable {
     let packets = Mutex([[UInt8]]())
     func sendMicrophonePacket(_ packet: UnsafeRawBufferPointer) {
@@ -236,6 +260,45 @@ private final class RecordingSink: MicrophonePacketSink, @unchecked Sendable {
         #expect(await Self.eventually { sink.packets.withLock { $0.count } == 4 })
         #expect(first.log.withLock { $0.frameSizes.isEmpty })
         #expect(second.log.withLock { $0.frameSizes.count } == 4)
+    }
+
+    /// A frame still being encoded when the microphone stops belongs to the
+    /// stream that has ended. It mustn't reach the next stream's sink.
+    @Test func aPacketFinishedAfterARestartIsNotSent() async {
+        let encoder = HeldEncoder()
+        let (stream, second, oldSink) = Self.makeStream()
+        stream.startEncoding(encoder: encoder, sink: oldSink)
+        Self.feed(stream, frames: Self.configuration.samplesPerFrame)
+        #expect(encoder.waitUntilEntered())
+
+        stream.stop()
+        let newSink = RecordingSink()
+        stream.startEncoding(encoder: second, sink: newSink)
+        defer { stream.stop() }
+        encoder.release.signal()
+        #expect(encoder.waitUntilReturned())
+
+        // The new thread's own packet marks the point where a late one from the
+        // old thread would have arrived.
+        Self.feed(stream, frames: Self.configuration.samplesPerFrame)
+        #expect(await Self.eventually { newSink.packets.withLock { !$0.isEmpty } })
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(newSink.packets.withLock { $0.map(\.count) } == [40])
+        #expect(oldSink.packets.withLock { $0.isEmpty })
+    }
+
+    /// Stops while frames are still being encoded, which is when the encode
+    /// thread and `stop()` could touch the sink at once. Only Thread Sanitizer
+    /// (`Scripts/test-tsan.sh`) can fail this one.
+    @Test func stoppingWhileFramesAreBeingSentIsNotARace() async {
+        let (stream, encoder, sink) = Self.makeStream()
+        for _ in 0..<50 {
+            let before = sink.packets.withLock { $0.count }
+            stream.startEncoding(encoder: encoder, sink: sink)
+            Self.feed(stream, frames: Self.configuration.samplesPerFrame * 8)
+            #expect(await Self.eventually { sink.packets.withLock { $0.count } > before })
+            stream.stop()
+        }
     }
 
     @Test func stopIsSafeToCallTwiceAndBeforeStarting() {

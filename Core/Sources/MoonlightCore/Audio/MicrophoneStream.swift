@@ -78,7 +78,6 @@ public final class MicrophoneStream: @unchecked Sendable {
     /// drive the encode loop without a microphone. Nothing outside the module
     /// touches it.
     let capture: MicrophoneCapture
-    private weak var sink: (any MicrophonePacketSink)?
     private var worker: Thread?
 
     /// Injection point, the same shape as ``AudioEngineRenderer/init(makeDecoder:)``:
@@ -171,7 +170,6 @@ public final class MicrophoneStream: @unchecked Sendable {
     /// jobs with different failure modes, and a test can exercise the second
     /// by filling the ring itself.
     func startEncoding(encoder: any OpusEncoding, sink: any MicrophonePacketSink) {
-        self.sink = sink
         packetsSent.store(0, ordering: .relaxed)
         framesDropped.store(0, ordering: .relaxed)
         peakScaled.store(0, ordering: .relaxed)
@@ -182,7 +180,16 @@ public final class MicrophoneStream: @unchecked Sendable {
         // A Thread rather than a DispatchQueue: this one runs a loop for the
         // life of the stream and blocks on a semaphore, which is exactly what a
         // queue's thread pool is not for.
-        let worker = Thread { [weak self] in self?.drain(encoder: encoder, generation: mine) }
+        //
+        // The sink travels with the thread rather than in a property, because
+        // `stop()` would have to clear that property while this thread reads it.
+        // Weak, so a microphone left running can't keep a finished session alive.
+        let send: @Sendable (UnsafeRawBufferPointer) -> Void = { [weak sink] packet in
+            sink?.sendMicrophonePacket(packet)
+        }
+        let worker = Thread { [weak self] in
+            self?.drain(encoder: encoder, generation: mine, send: send)
+        }
         worker.name = "com.rootbloader.serval.microphone"
         // Below the render thread and above ordinary work. Encoding a 20 ms
         // mono frame is microseconds, so this needs to be timely rather than
@@ -208,7 +215,6 @@ public final class MicrophoneStream: @unchecked Sendable {
         capture.stop()
         capture.available.signal()
         worker = nil
-        sink = nil
 
         let peak = peakScaled.load(ordering: .relaxed)
         let level = measuresSignal.load(ordering: .relaxed)
@@ -222,7 +228,9 @@ public final class MicrophoneStream: @unchecked Sendable {
 
     /// The encode thread. Drains whole frames, applies the effect, encodes,
     /// sends.
-    private func drain(encoder: any OpusEncoding, generation mine: Int) {
+    private func drain(encoder: any OpusEncoding,
+                       generation mine: Int,
+                       send: (UnsafeRawBufferPointer) -> Void) {
         let frameSamples = configuration.samplesPerFrame * configuration.channelCount
         // Both buffers allocated once, before the loop.
         var pcm = [Float](repeating: 0, count: frameSamples)
@@ -295,10 +303,11 @@ public final class MicrophoneStream: @unchecked Sendable {
                     framesDropped.wrappingAdd(1, ordering: .relaxed)
                     continue
                 }
-                guard written > 0 else { continue }
+                // Checked again because `stop()` can land during the encode.
+                guard written > 0, isCurrent(mine) else { continue }
 
                 packet.withUnsafeBytes { bytes in
-                    sink?.sendMicrophonePacket(UnsafeRawBufferPointer(rebasing: bytes[0..<written]))
+                    send(UnsafeRawBufferPointer(rebasing: bytes[0..<written]))
                 }
                 packetsSent.wrappingAdd(1, ordering: .relaxed)
             }
