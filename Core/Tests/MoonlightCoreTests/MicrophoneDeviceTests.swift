@@ -1,4 +1,5 @@
 import CoreAudio
+import Dispatch
 import Testing
 @testable import MoonlightCore
 
@@ -80,14 +81,39 @@ import Testing
         #expect(MicrophoneDevices.available().contains { $0.uid == fallback.uid })
     }
 
-    @Test func theWatchInstallsAndRemovesCleanly() async {
-        // The listener is removed in deinit. What this checks is that adding
-        // and dropping one does not trip the HAL, which is the failure that
-        // would otherwise only show up as a crash on the next device change.
-        do {
-            let watch = MicrophoneDeviceWatch(queue: .main) {}
-            _ = watch
+    @Test func aDroppedWatchIsNotCalledAgain() throws {
+        // The power hint is a HAL property that only applies to this process.
+        // Changing it sends a real notification and touches no device.
+        func setPowerHint(_ hint: AudioHardwarePowerHint) throws {
+            var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyPowerHint,
+                                                     mScope: kAudioObjectPropertyScopeGlobal,
+                                                     mElement: kAudioObjectPropertyElementMain)
+            var value = hint.rawValue
+            try #require(AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil,
+                                                    UInt32(MemoryLayout<UInt32>.size), &value) == noErr)
         }
-        #expect(Bool(true))
+        try setPowerHint(.none)
+        defer { try? setPowerHint(.none) }
+
+        let queue = DispatchQueue(label: "MicrophoneDeviceTests.watch")
+        let calls = DispatchSemaphore(value: 0)
+        var watch: MicrophoneDeviceWatch? = MicrophoneDeviceWatch(
+            selectors: [kAudioHardwarePropertyPowerHint], queue: queue) { calls.signal() }
+        try setPowerHint(.favorSavingPower)
+        #expect(calls.wait(timeout: .now() + 5) == .success)
+        withExtendedLifetime(watch) {}
+        watch = nil
+
+        // A second watch shows when the next notification has arrived, so the
+        // test doesn't have to guess how long to wait for a call that shouldn't
+        // come.
+        let control = DispatchSemaphore(value: 0)
+        let second = MicrophoneDeviceWatch(
+            selectors: [kAudioHardwarePropertyPowerHint], queue: queue) { control.signal() }
+        try setPowerHint(.none)
+        #expect(control.wait(timeout: .now() + 5) == .success)
+        withExtendedLifetime(second) {}
+        queue.sync {}
+        #expect(calls.wait(timeout: .now()) == .timedOut, "the first watch's listener was never removed")
     }
 }

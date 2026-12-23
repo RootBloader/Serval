@@ -3,17 +3,18 @@ import AudioToolbox
 import Testing
 @testable import MoonlightCore
 
-// The capture path's arithmetic and its tap, with no engine and no input device.
+// The capture path's arithmetic, its tap and its restart decision, with no
+// input device.
 //
-// Nothing here opens an AVAudioEngine or touches the input HAL. AVAudioFormat,
-// AVAudioPCMBuffer and AVAudioConverter are memory rather than hardware, so a
+// Nothing here opens a MicrophoneInput or touches the input HAL. AVAudioFormat,
+// AVAudioPCMBuffer and AudioConverter are memory rather than hardware, so a
 // real converter can be run at 192 kHz on a machine whose only microphone is
 // mono at 48. The note at the end of MicrophoneStreamTests says what happens to
 // a test that does touch the HAL: it passed, and it took 544 seconds.
 //
-// What that leaves for hardware: whether AVAudioEngine hands the tap the format
-// it advertised, and whether a device that changes rate mid-stream posts the
-// notification the rebuild hangs off. Those need a device that can do it.
+// What that leaves for hardware: how large a device's callbacks are, and whether
+// one that changes rate mid-stream calls the listener the rebuild hangs off.
+// Those need a device that can do it.
 
 @Suite struct MicrophoneCaptureTests {
     /// Every rate Audio MIDI Setup offers on ordinary hardware, plus the low
@@ -28,26 +29,20 @@ import Testing
 
     // MARK: - The arithmetic
 
-    @Test func oneTapCarriesTheSameAmountOfTimeAtEveryRate() {
-        // A fixed frame count is a different amount of latency at every rate:
-        // 960 frames is 5 ms at 192 kHz and 120 ms at 8 kHz. The target is one
-        // Opus packet per callback, 20 ms, so delivery is paced by construction
-        // rather than arriving in bursts the host has to smooth out. The clamps
-        // widen the band at the extremes, which is what the bounds below allow
-        // for.
+    @Test func oneChunkCarriesAboutTheSameAmountOfTimeAtEveryRate() {
+        // A fixed frame count is a different amount of time at every rate: 960
+        // frames is 5 ms at 192 kHz and 120 ms at 8 kHz. The target is 20 ms,
+        // and the clamps widen the band at the extremes.
         for rate in Self.rates {
             let plan = Self.plan(rate)
-            let seconds = Double(plan.tapFrames) / rate
+            let seconds = Double(plan.chunkFrames) / rate
             #expect(seconds > 0.004 && seconds < 0.07,
-                    "\(Int(rate)) Hz asks for \(plan.tapFrames) frames, \(seconds) s per callback")
+                    "\(Int(rate)) Hz works in chunks of \(plan.chunkFrames) frames, \(seconds) s")
         }
     }
 
-    @Test func theCommonRateAsksForExactlyWhatItAlwaysDid() {
-        // 48 kHz is what nearly every device runs at, and it asks for exactly
-        // one Opus packet, so one callback produces one packet and delivery is
-        // paced without anything downstream smoothing it.
-        #expect(Self.plan(48_000).tapFrames == 960)
+    @Test func theCommonRateIsNotResampled() {
+        #expect(Self.plan(48_000).chunkFrames == 960)
         #expect(!Self.plan(48_000).needsRateConversion)
     }
 
@@ -60,14 +55,14 @@ import Testing
     @Test func theConvertedScratchHoldsAWholeChunk() {
         for rate in Self.rates {
             let plan = Self.plan(rate)
-            let proportional = Int((Double(plan.tapFrames) * Self.encoderRate / rate).rounded(.up))
+            let proportional = Int((Double(plan.chunkFrames) * Self.encoderRate / rate).rounded(.up))
             #expect(plan.convertedFrames >= proportional,
-                    "\(Int(rate)) Hz converts \(plan.tapFrames) frames to \(proportional), room for \(plan.convertedFrames)")
+                    "\(Int(rate)) Hz converts \(plan.chunkFrames) frames to \(proportional), room for \(plan.convertedFrames)")
         }
     }
 
     @Test func oneConvertedChunkAlwaysFitsTheRing() {
-        // The tap writes a whole chunk in one call, and a write the ring cannot
+        // The tap writes a whole chunk at a time, and a write the ring cannot
         // take is dropped whole rather than partially. If a chunk could exceed
         // the ring, a device at that rate would deliver nothing at all.
         let configuration = OpusEncoderConfiguration.microphone
@@ -83,21 +78,19 @@ import Testing
         // Caught by the format guard before a plan is ever built, but a plan
         // that divided by zero would turn that mistake into a crash.
         let plan = Self.plan(0)
-        #expect(plan.tapFrames > 0)
+        #expect(plan.chunkFrames > 0)
         #expect(plan.convertedFrames > 0)
         #expect(!plan.needsRateConversion)
     }
 
     @Test func absurdRatesStayWithinTheClamps() {
         // 384 kHz interfaces exist. A 1 Hz device does not, but the clamp is
-        // what keeps either end from asking for a buffer nobody can use.
-        // 384 kHz x 20 ms is 7680 frames, which is under the ceiling, so this
-        // end is no longer clamped: the packet-sized tap is small enough that
-        // even an absurd rate asks for a reasonable buffer. The floor still
+        // what keeps either end from allocating a buffer nobody can use.
+        // 384 kHz x 20 ms is 7680 frames, which is under the ceiling. The floor
         // binds, because 1 Hz x 20 ms rounds to nothing.
-        #expect(Self.plan(384_000).tapFrames <= MicrophoneCapturePlan.maximumTapFrames)
-        #expect(Self.plan(384_000).tapFrames > 0)
-        #expect(Self.plan(1).tapFrames == MicrophoneCapturePlan.minimumTapFrames)
+        #expect(Self.plan(384_000).chunkFrames <= MicrophoneCapturePlan.maximumChunkFrames)
+        #expect(Self.plan(384_000).chunkFrames > 0)
+        #expect(Self.plan(1).chunkFrames == MicrophoneCapturePlan.minimumChunkFrames)
     }
 
     @Test func twoChannelsAreAveragedAndMoreTakeChannelOne() {
@@ -234,29 +227,28 @@ import Testing
     @Test func aTapAtTheEncodersRateReachesTheRingUnchanged() throws {
         let (tap, ring, wake, plan) = try #require(Self.makeTap(rate: 48_000))
         let source = try #require(Self.buffer(channels: 1,
-                                              frames: AVAudioFrameCount(plan.tapFrames),
+                                              frames: AVAudioFrameCount(plan.chunkFrames),
                                               interleaved: false))
         tap.receive(source)
 
-        #expect(ring.depthFrames == plan.tapFrames)
+        #expect(ring.depthFrames == plan.chunkFrames)
         // One wake per callback, not one per frame: the consumer drains
         // everything it finds, so more would be wasted syscalls.
         #expect(wake.wait(timeout: .now()) == .success)
         #expect(wake.wait(timeout: .now()) == .timedOut)
 
-        var read = [Float](repeating: 0, count: plan.tapFrames)
+        var read = [Float](repeating: 0, count: plan.chunkFrames)
         let count = read.withUnsafeMutableBufferPointer { ring.read(into: $0) }
-        #expect(count == plan.tapFrames)
+        #expect(count == plan.chunkFrames)
         #expect(read.allSatisfy { $0 == 1 })
     }
 
     @Test func aBufferLargerThanTheScratchIsChunkedRatherThanTruncated() throws {
-        // installTap treats its buffer size as a request. An engine that hands
-        // over three and a half times what was asked for must not lose the
-        // remainder, and the scratch is a fixed allocation, so the only answer
-        // is to go round again.
+        // The device picks the callback size. One that hands over three and a
+        // half times the scratch must not lose the remainder, and the scratch is
+        // a fixed allocation, so the only answer is to go round again.
         let (tap, ring, _, plan) = try #require(Self.makeTap(rate: 48_000))
-        let frames = plan.tapFrames * 3 + plan.tapFrames / 2
+        let frames = plan.chunkFrames * 3 + plan.chunkFrames / 2
         let source = try #require(Self.buffer(channels: 1,
                                               frames: AVAudioFrameCount(frames),
                                               interleaved: false))
@@ -280,11 +272,11 @@ import Testing
         for rate in Self.rates {
             let (tap, ring, _, plan) = try #require(Self.makeTap(rate: rate))
             let source = try #require(Self.buffer(channels: 1,
-                                                  frames: AVAudioFrameCount(plan.tapFrames),
+                                                  frames: AVAudioFrameCount(plan.chunkFrames),
                                                   rate: rate,
                                                   interleaved: false))
             tap.receive(source)
-            let expected = Double(plan.tapFrames) * Self.encoderRate / rate
+            let expected = Double(plan.chunkFrames) * Self.encoderRate / rate
             // A resampler holds back its filter delay on the first pass, so the
             // first chunk is allowed to be short. What it may not be is empty.
             #expect(ring.depthFrames > 0, "\(Int(rate)) Hz produced nothing")
@@ -302,7 +294,7 @@ import Testing
         // never came back. Nothing threw and no counter moved.
         for rate in Self.rates where rate != Self.encoderRate {
             let plan = Self.plan(rate)
-            for frames in [128, 512, plan.tapFrames] {
+            for frames in [128, 512, plan.chunkFrames] {
                 guard let input = AVAudioFormat(commonFormat: .pcmFormatFloat32,
                                                 sampleRate: rate, channels: 1, interleaved: false),
                       let target = AVAudioFormat(commonFormat: .pcmFormatFloat32,
@@ -339,16 +331,110 @@ import Testing
         // tail of one: a partial write puts every later frame out of phase.
         let (tap, ring, _, plan) = try #require(Self.makeTap(rate: 48_000))
         let source = try #require(Self.buffer(channels: 1,
-                                              frames: AVAudioFrameCount(plan.tapFrames),
+                                              frames: AVAudioFrameCount(plan.chunkFrames),
                                               interleaved: false))
         var written = 0
         for _ in 0..<80 {
             tap.receive(source)
-            written += plan.tapFrames
+            written += plan.chunkFrames
         }
         #expect(ring.depthFrames <= ring.capacityFrames)
-        #expect(ring.depthFrames % plan.tapFrames == 0)
+        #expect(ring.depthFrames % plan.chunkFrames == 0)
         #expect(ring.droppedPackets > 0, "\(written) frames fitted a \(ring.capacityFrames) frame ring")
+    }
+
+    /// Feeds one second of callbacks of `frames` frames, taking whole packets
+    /// out after each one the way the encode thread does. Returns how many
+    /// packets each callback gave.
+    private static func packetsPerCallback(frames: Int, rate: Double) throws -> [Int] {
+        let (tap, ring, _, _) = try #require(Self.makeTap(rate: rate))
+        let source = try #require(Self.buffer(channels: 1, frames: AVAudioFrameCount(frames),
+                                              rate: rate, interleaved: false))
+        var packet = [Float](repeating: 0, count: OpusEncoderConfiguration.microphone.samplesPerFrame)
+        return (0..<Int(rate) / frames).map { _ in
+            tap.receive(source)
+            var packets = 0
+            while ring.depthFrames >= packet.count {
+                _ = packet.withUnsafeMutableBufferPointer { ring.read(into: $0) }
+                packets += 1
+            }
+            return packets
+        }
+    }
+
+    @Test func aCallbackShorterThanAPacketNeverGivesTwo() throws {
+        // Two packets out of one callback leave back to back. 512 frames is
+        // what most devices give, and 882 is the longest that fits a packet at
+        // 44.1 kHz.
+        for (frames, rate) in [(128, 48_000.0), (512, 48_000), (960, 48_000), (512, 44_100), (882, 44_100)] {
+            let packets = try Self.packetsPerCallback(frames: frames, rate: rate)
+            #expect(packets.allSatisfy { $0 <= 1 }, "\(frames) frames at \(Int(rate)) Hz gave \(packets)")
+            #expect((48...50).contains(packets.reduce(0, +)))
+        }
+    }
+
+    @Test func aLongCallbackLosesNothing() throws {
+        // 4096 frames is the largest buffer an ordinary device offers, and 4800
+        // is what an engine tap delivered.
+        for (frames, expected) in [(4_096, 4...5), (4_800, 5...5)] {
+            let packets = try Self.packetsPerCallback(frames: frames, rate: 48_000)
+            #expect(packets.allSatisfy(expected.contains), "\(frames) frames gave \(packets)")
+        }
+    }
+
+    // MARK: - When to reopen
+
+    private static func device(_ uid: String, id: AudioDeviceID = 7) -> MicrophoneDevice {
+        MicrophoneDevice(id: id, uid: uid, name: uid, inputChannelCount: 1)
+    }
+
+    private static func action(open device: MicrophoneDevice?,
+                               format: MicrophoneFormat = MicrophoneFormat(sampleRate: 48_000, channelCount: 1),
+                               now: MicrophoneFormat? = MicrophoneFormat(sampleRate: 48_000, channelCount: 1),
+                               isRunning: Bool = true,
+                               resolved: MicrophoneDevice?) -> MicrophoneCaptureAction {
+        MicrophoneCaptureAction(open: device.map {
+            .init(device: $0, format: format, currentFormat: now, isRunning: isRunning)
+        }, resolved: resolved)
+    }
+
+    @Test func aNotificationThatChangesNothingKeepsTheMicrophone() {
+        // An output device was plugged in, or the unit reported the format it
+        // already had.
+        #expect(Self.action(open: Self.device("a"), resolved: Self.device("a")) == .keep)
+    }
+
+    @Test func aChangeOfRateOrChannelsReopens() {
+        let same = Self.device("a")
+        #expect(Self.action(open: same, now: MicrophoneFormat(sampleRate: 24_000, channelCount: 1),
+                            resolved: same) == .reopen(same))
+        #expect(Self.action(open: same, now: MicrophoneFormat(sampleRate: 48_000, channelCount: 2),
+                            resolved: same) == .reopen(same))
+        #expect(Self.action(open: same, now: nil, resolved: same) == .reopen(same))
+    }
+
+    @Test func aStoppedUnitReopensWithTheSameFormat() {
+        let same = Self.device("a")
+        #expect(Self.action(open: same, isRunning: false, resolved: same) == .reopen(same))
+    }
+
+    @Test func anotherDeviceReopens() {
+        // The preferred microphone came back.
+        let preferred = Self.device("preferred", id: 9)
+        #expect(Self.action(open: Self.device("fallback"), resolved: preferred) == .reopen(preferred))
+        // The system default moved, with nothing preferred.
+        let newDefault = Self.device("new default", id: 10)
+        #expect(Self.action(open: Self.device("old default"), resolved: newDefault) == .reopen(newDefault))
+        // The same interface was unplugged and plugged back in, which keeps the
+        // UID and changes the ID.
+        let replugged = Self.device("a", id: 8)
+        #expect(Self.action(open: Self.device("a", id: 7), resolved: replugged) == .reopen(replugged))
+    }
+
+    @Test func aLostMicrophoneIsReportedAndComesBack() {
+        #expect(Self.action(open: Self.device("a"), resolved: nil) == .reportLoss)
+        #expect(Self.action(open: nil, resolved: nil) == .reportLoss)
+        #expect(Self.action(open: nil, resolved: Self.device("a")) == .reopen(Self.device("a")))
     }
 
     // MARK: - What a failure says
@@ -361,20 +447,21 @@ import Testing
         let noFormat = MicrophoneCaptureError.noInputFormat(name: "Scarlett 2i2")
         #expect(noFormat.reason.contains("unplugged"))
 
-        let from = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 44_100,
-                                 channels: 2, interleaved: false)!
-        let to = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000,
-                               channels: 1, interleaved: false)!
-        let noConverter = MicrophoneCaptureError.noConverter(from: from, to: to)
+        let noConverter = MicrophoneCaptureError.noConverter(
+            from: MicrophoneFormat(sampleRate: 44_100, channelCount: 2), toRate: 48_000)
         #expect(noConverter.reason.contains("44100 Hz 2 ch"))
-        #expect(noConverter.reason.contains("48000 Hz 1 ch"))
+        #expect(noConverter.reason.contains("48000 Hz"))
 
-        // The engine failing is the entitlement or the permission far more
-        // often than anything else, and the line says so because that is the
-        // one a person can act on.
-        let engine = MicrophoneCaptureError.engineWouldNotStart(
-            underlying: NSError(domain: "com.apple.coreaudio.avfaudio", code: -10875))
-        #expect(engine.reason.contains("permission"))
+        // A unit that will not start is the entitlement or the permission far
+        // more often than anything else, and the line says so because that is
+        // the one a person can act on.
+        let refused = MicrophoneCaptureError.wouldNotStart(status: kAudioUnitErr_FailedInitialization)
+        #expect(refused.reason.contains("-10875"))
+        #expect(refused.reason.contains("usually the microphone permission"))
+
+        // Except this one, which is the format.
+        let format = MicrophoneCaptureError.wouldNotStart(status: kAudioUnitErr_FormatNotSupported)
+        #expect(format.reason.contains("rather than the microphone permission"))
 
         // Anything that is not a capture error still reads as something.
         #expect(!MicrophoneCaptureError.reason(for: OpusEncoderError.frameRejected(status: -1)).isEmpty)
