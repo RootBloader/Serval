@@ -153,8 +153,9 @@ public enum MicrophoneDevices {
 
 // MARK: - Hot plug
 
-/// Calls back whenever the set of audio devices changes, so a picker can
-/// refresh instead of showing a device that was unplugged a minute ago.
+/// Calls back whenever the set of audio devices or the default input changes,
+/// so a picker can refresh instead of showing a device that was unplugged a
+/// minute ago, and an open microphone can follow the default.
 ///
 /// The display picker solves the same problem with
 /// `NSApplication.didChangeScreenParametersNotification` and a generation
@@ -165,11 +166,20 @@ public final class MicrophoneDeviceWatch: @unchecked Sendable {
     // queue. The block is built once in init and only read afterwards, and
     // everything it captures is the caller's closure.
 
-    private var address = AudioObjectPropertyAddress(
-        mSelector: kAudioHardwarePropertyDevices,
-        mScope: kAudioObjectPropertyScopeGlobal,
-        mElement: kAudioObjectPropertyElementMain)
-    private var listener: AudioObjectPropertyListenerBlock?
+    /// The HAL finds a listener to remove by its block's address, and returns no
+    /// error when nothing matches. Swift imports the block parameter as a
+    /// closure and wraps it in a new block on every call, so the block is kept
+    /// as one and passed through a C function type that takes it unchanged.
+    private typealias Listener = @convention(block) (
+        UInt32, UnsafePointer<AudioObjectPropertyAddress>) -> Void
+    private typealias ListenerCall = @convention(c) (
+        AudioObjectID, UnsafePointer<AudioObjectPropertyAddress>,
+        DispatchQueue?, @escaping Listener) -> OSStatus
+    private static let addListener: ListenerCall = AudioObjectAddPropertyListenerBlock
+    private static let removeListener: ListenerCall = AudioObjectRemovePropertyListenerBlock
+
+    private let addresses: [AudioObjectPropertyAddress]
+    private let listener: Listener
     /// The queue the listener was registered with, kept so it can be handed
     /// back at removal. Core Audio documents that parameter as the queue the
     /// block was being dispatched to, and passing a different value than was
@@ -177,17 +187,31 @@ public final class MicrophoneDeviceWatch: @unchecked Sendable {
     private let queue: DispatchQueue
 
     /// Starts watching. `changed` runs on `queue`, never on an audio thread.
-    public init(queue: DispatchQueue = .main, changed: @escaping @Sendable () -> Void) {
+    public convenience init(queue: DispatchQueue = .main, changed: @escaping @Sendable () -> Void) {
+        self.init(selectors: [kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultInputDevice],
+                  queue: queue, changed: changed)
+    }
+
+    /// Watches any properties of the audio system, so a test can use one that
+    /// it can change.
+    init(selectors: [AudioObjectPropertySelector],
+         queue: DispatchQueue,
+         changed: @escaping @Sendable () -> Void) {
+        self.addresses = selectors.map {
+            AudioObjectPropertyAddress(mSelector: $0,
+                                       mScope: kAudioObjectPropertyScopeGlobal,
+                                       mElement: kAudioObjectPropertyElementMain)
+        }
         self.queue = queue
-        let listener: AudioObjectPropertyListenerBlock = { _, _ in changed() }
-        self.listener = listener
-        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject),
-                                            &address, queue, listener)
+        self.listener = { _, _ in changed() }
+        for var address in addresses {
+            _ = Self.addListener(AudioObjectID(kAudioObjectSystemObject), &address, queue, listener)
+        }
     }
 
     deinit {
-        guard let listener else { return }
-        AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject),
-                                               &address, queue, listener)
+        for var address in addresses {
+            _ = Self.removeListener(AudioObjectID(kAudioObjectSystemObject), &address, queue, listener)
+        }
     }
 }

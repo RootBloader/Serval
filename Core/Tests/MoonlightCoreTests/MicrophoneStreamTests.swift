@@ -4,7 +4,7 @@ import Testing
 @testable import MoonlightCore
 
 // The outgoing microphone pipeline with no microphone. Samples are written
-// straight into the capture ring, which is exactly what the HAL tap does, and
+// straight into the capture ring, which is what the input callback does, and
 // the encode thread drains them the same way it would in a stream.
 //
 // What this covers is the orchestration: whole frames in, one packet out, the
@@ -57,7 +57,7 @@ private final class RecordingSink: MicrophonePacketSink, @unchecked Sendable {
     private static let configuration = OpusEncoderConfiguration.microphone
 
     /// Writes `frames` frames of a constant value into the capture ring and
-    /// wakes the encode thread, which is what the tap does.
+    /// wakes the encode thread, which is what the input callback does.
     private static func feed(_ stream: MicrophoneStream, frames: Int, value: Float = 0.25) {
         let samples = [Float](repeating: value, count: frames * configuration.channelCount)
         _ = samples.withUnsafeBufferPointer { stream.capture.samples.write($0) }
@@ -121,8 +121,9 @@ private final class RecordingSink: MicrophonePacketSink, @unchecked Sendable {
         stream.startEncoding(encoder: encoder, sink: sink)
         defer { stream.stop() }
 
-        // One write holding four frames, which is what a large tap buffer looks
-        // like. The loop must drain all of them, not just the first.
+        // One write holding four frames, which is what a device with a 4096
+        // frame buffer gives. The loop must drain all of them, not just the
+        // first.
         Self.feed(stream, frames: Self.configuration.samplesPerFrame * 4)
 
         #expect(await Self.eventually { sink.packets.withLock { $0.count } == 4 })
@@ -246,9 +247,9 @@ private final class RecordingSink: MicrophonePacketSink, @unchecked Sendable {
 
     // There is deliberately no test here that calls `start(preferredUID:sink:)`.
     //
-    // It opens a real AVAudioEngine on a real input device, and a test bundle
-    // carries neither the microphone entitlement nor the usage string, so the
-    // call lands in TCC and waits for a prompt nobody is going to answer. When
+    // It opens a real input device, and a test bundle carries neither the
+    // microphone entitlement nor the usage string, so the call lands in TCC and
+    // waits for a prompt nobody is going to answer. When
     // this was written as a test it passed and took 544 seconds. That is also
     // why AudioRendererTests never starts an engine: the same rule, arrived at
     // from the output side. The soft-failure contract that `start` returns

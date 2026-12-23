@@ -240,14 +240,14 @@ defaults delete com.rootbloader.serval stream.hdrReferenceWhiteNits
 | `AUD-003` | No Opus decoder | same | session |
 | `AUD-004` | The engine would not start: no sound (also on a mid-stream rebuild, which retries 0.5, 1 and 2 s later, so up to four lines) | `AudioEngineRenderer.buildGraph` | session |
 | `AUD-005` | Route and format settled: content, source node and device rates | `AudioEngineRenderer.start` | session |
-| `AUD-006` | Caracal Chat microphone started, with device and format | `MicrophoneStream.start` | session |
+| `AUD-006` | Caracal Chat microphone started, with the device and the rate and channels it gives | `MicrophoneStream.start` | session |
 | `AUD-007` | Microphone stopped: packets sent, frames dropped, peak when profiling | `MicrophoneStream.stop` | session |
 | `AUD-008` | The microphone could not start; says which gate refused (entitlement, permission, format, device) | `MicrophoneStream.start`, `StreamController.startMicrophone` | session |
 | `AUD-010` | The chosen microphone was absent; using the default | `MicrophoneStream.start` | session |
 | `AUD-011` | Xbox 360 voice effect switched | `MicrophoneStream.setEffectEnabled` | session |
 | `AUD-012` | The microphone heard sound above about -40 dBFS, once. Profiling only | `MicrophoneStream.drain` | session |
 | `AUD-013` | Microphone permission state and why a start stopped short. Profiling only, except when macOS is about to ask | `StreamController.startMicrophone` | session |
-| `AUD-014` | Input hardware changed; capture reopened | `MicrophoneCapture.rebuild` | session |
+| `AUD-014` | The input device or its format changed; capture reopened. Names the device and format before and after | `MicrophoneCapture.rebuild` | session |
 | `AUD-015` | Capture could not be reopened; the mic is off for this stream | `MicrophoneCapture.reportLoss` | session |
 | `AUD-016` | Output hardware changed; playback rebuilt at the new rate | `AudioEngineRenderer.rebuild` | session |
 
@@ -255,6 +255,12 @@ A 48 kHz stream resampled to a 44.1 kHz device is normal. A stream that goes
 silent with no error is an output device that changed without `AUD-016`.
 Opening a Bluetooth headset's microphone switches it to the voice profile, so
 `AUD-016` a second after `AUD-006`, at a lower rate, is expected.
+
+`AUD-014` with the same device and format on both sides means the device was
+unplugged and plugged back in, or its input unit was found stopped when a
+device or format changed. Nothing reports the stop itself, so a microphone that
+goes quiet can stay that way until the next change. Starting the microphone
+doesn't cause an `AUD-014`.
 
 Nothing about the microphone can end a stream. `AUD-007` with packets sent and
 no `AUD-012` (profiling on) means macOS delivered silence. Frames dropped

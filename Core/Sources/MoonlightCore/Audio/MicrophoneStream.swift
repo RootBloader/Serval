@@ -17,8 +17,9 @@ public protocol MicrophonePacketSink: AnyObject, Sendable {
 ///
 /// ### Shape
 ///
-/// The tap thread converts and writes to a ring. This thread drains whole Opus
-/// frames from it, optionally runs the Xbox 360 effect, encodes, and sends.
+/// The input callback converts and writes to a ring. The encode thread drains
+/// whole Opus frames from it, optionally runs the Xbox 360 effect, encodes, and
+/// sends.
 /// Splitting it that way keeps the expensive half off the HAL's I/O thread,
 /// which is the same reason the playback path decodes on the core's audio
 /// thread and renders on Core Audio's.
@@ -236,6 +237,9 @@ public final class MicrophoneStream: @unchecked Sendable {
             // cannot wedge the thread past `stop()`.
             _ = capture.available.wait(timeout: .now() + .milliseconds(250))
 
+            // Each packet leaves as soon as it's whole. A callback longer than
+            // 20 ms, such as 512 frames at 16 kHz, can complete two at once.
+            // Spacing those out would only delay the second.
             while isCurrent(mine),
                   capture.samples.depthFrames >= configuration.samplesPerFrame {
                 let read = pcm.withUnsafeMutableBufferPointer { capture.samples.read(into: $0) }
