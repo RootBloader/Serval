@@ -156,25 +156,6 @@ in the tape.
 | `HDR-P01` | The host pushed an HDR mode change | `VideoToolboxRenderer` | session |
 | `HDR-M01` | HDR mastering metadata accepted (and after how many rejected reads) | `VideoToolboxRenderer` | session |
 | `HDR-M02` | Metadata rejected for zero mastering luminance; once per run of rejections, retried each second | `VideoToolboxRenderer` | session |
-| `HDR-C01` | Caracal Color sent the display profile | `StreamColorMirror.start` | session |
-| `HDR-C02` | The host applied it: mechanism, slot, source, host display mode | `StreamColorMirror.finish` | session |
-| `HDR-C03` | The host refused or failed, didn't answer, or the modes mismatch | `StreamColorMirror` | session |
-| `HDR-C04` | Session ended; SDR tagging back to BT.709 | `StreamColorMirror.stop` | session |
-
-A healthy stream logs `HDR-C01` then `HDR-C02` within a second or two.
-`mechanism srgb` on an SDR stream switches decode tagging to piecewise sRGB.
-`slot` is the Windows default-profile list written (`standard` for SDR,
-`extended` for HDR); `source` is `icc` (profile copied) or `parametric`
-(rebuilt, for LUT profiles). No `HDR-C01` means Caracal Color is off or the
-stream never reached `SES-001`. `HDR-C03` with `409 (no_active_session)` means
-the host's `caracal_color` key is off.
-
-Windows keeps a system-wide profile list and one per user, and reads the
-user's own for a display once they turn on "Use my settings for this device".
-Caracal writes whichever one Windows reads and logs it on the host (`user list`
-or `system list` in its `Caracal Color:` line). `HDR-C03` with `scope_unknown`
-means Windows didn't say which list it reads; `list_unreachable` means the
-host couldn't open the signed-in user's list.
 
 `HDR-R01`'s `pqNormalised` false means an Apple panel, where nothing is sent;
 true with `sdrWhiteNits` 0 means the feature is off or the stream is SDR.

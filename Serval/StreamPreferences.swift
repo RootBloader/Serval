@@ -78,7 +78,7 @@ enum QualityPreset: String, CaseIterable, Identifiable {
 enum StreamSettingsCopy {
     /// The full story, for Settings > Stream.
     static let caracalColor =
-        "Sends this screen's color profile to Windows for the session, and decodes the desktop with the curve Windows drew it with. HDR streams also pin the Windows SDR brightness to the level this Mac expects (non-Apple displays; Apple panels set their own white level). Windows content wider than sRGB still clamps to sRGB on an SDR stream."
+        "In an HDR stream to a non-Apple display, sets the Windows SDR brightness to the level this Mac expects, so white matches. It's put back when the stream ends. It does nothing for SDR streams or Apple displays."
     /// The full story, for Settings > Stream.
     static let caracalMic =
         "Which microphone Caracal Chat sends. It arrives on the PC as the Steam Streaming Microphone, so Discord, games and other apps can use it. The PC needs that driver, which Caracal installs from Steam's files. Mono, like any microphone. Turn it on under Quick settings."

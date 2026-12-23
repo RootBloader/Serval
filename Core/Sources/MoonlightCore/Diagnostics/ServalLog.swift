@@ -145,20 +145,6 @@ public enum DiagnosticCode: String, Sendable {
     case hdrMetadataAccepted = "HDR-M01"
     /// HDR metadata was rejected for zero mastering luminance.
     case hdrMetadataRejected = "HDR-M02"
-    /// Caracal Color sent the display profile to the host, with the profile
-    /// name, the branch it qualified for, and the negotiated mode.
-    case colorMirrorSent = "HDR-C01"
-    /// The host applied the profile: mechanism, slot, source branch, and the
-    /// host display's own mode as it reported them.
-    case colorMirrorApplied = "HDR-C02"
-    /// The host refused or failed the apply, or the transport gave no
-    /// answer, or the negotiated mode and the host display's mode disagree.
-    /// The message says which.
-    case colorMirrorRefused = "HDR-C03"
-    /// The session ended and the SDR tagging switch went back to the
-    /// pre-feature tags. Host-side slot restore is the host's own log's
-    /// story; this line is the client's half of the revert.
-    case colorMirrorReverted = "HDR-C04"
 
     // MARK: - HOST, records, discovery, reachability
 

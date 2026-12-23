@@ -215,20 +215,6 @@ public final class VideoToolboxRenderer: VideoRenderer {
     /// second picks that up without the per-frame cost.
     private static let hdrMetadataRetryNanoseconds: UInt64 = 1_000_000_000
 
-    /// Caracal Color's SDR tagging switch: when true, SDR frames tag the
-    /// sRGB transfer (and the matching CG color space) instead of the
-    /// BT.709 pair. Set from the main actor only after the host's
-    /// `/color-profile/apply` reply confirms the wire carries desktop sRGB
-    /// (mechanism "srgb"), consumed on the submit thread, and reset by
-    /// ``resetColorimetry`` so a new session always starts with the
-    /// pre-feature tags. Relaxed ordering for the same reason as
-    /// ``hdrMetadataRefreshPending``: a one-frame delay is invisible.
-    private let sdrDecodeSRGB = Atomic<Bool>(false)
-    /// Whether the last-built ``presentedColorSpace`` used the sRGB decode,
-    /// part of the cache key beside ``presentedColorimetry``. Submit thread
-    /// only.
-    private nonisolated(unsafe) var presentedSRGBDecode = false
-
 
     /// The range the negotiated stream should make the layer report. Serval no
     /// longer writes the layer's dynamic-range property; like Moonlight-Qt it
@@ -543,15 +529,6 @@ public final class VideoToolboxRenderer: VideoRenderer {
         wasHDR = false
         wasHDRBit = false
         hdrStreaming.store(false, ordering: .relaxed)
-        sdrDecodeSRGB.store(false, ordering: .relaxed)
-        presentedSRGBDecode = false
-    }
-
-    /// Caracal Color's tagging switch. On is only ever set after the host's
-    /// apply reply confirmed mechanism "srgb" for this session; off is the
-    /// session-teardown state and needs no host answer.
-    public func setSDRDecodeSRGB(_ on: Bool) {
-        sdrDecodeSRGB.store(on, ordering: .relaxed)
     }
 
     // MARK: - Frames
@@ -1119,28 +1096,16 @@ public final class VideoToolboxRenderer: VideoRenderer {
         // selected by the client rather than being rescaled a second time.
         CVBufferRemoveAttachment(imageBuffer, kCVImageBufferPixelAspectRatioKey)
 
-        // Caracal Color: once the host has confirmed the SDR wire carries the
-        // Windows desktop's piecewise-sRGB values, the honest transfer tag is
-        // sRGB. The default BT.709 pair measures as a BT.1886 (gamma 2.4)
-        // decode on this OS, which darkens every mid-tone relative to the
-        // native rendering of the same pixels. Primaries and YCbCr matrix
-        // stay as negotiated: the matrix is about YCbCr decode, not gamut.
-        let srgbDecode = !colorimetry.isHDR && sdrDecodeSRGB.load(ordering: .relaxed)
-
         CVBufferSetAttachment(imageBuffer, kCVImageBufferColorPrimariesKey,
                               colorimetry.colorPrimaries, .shouldPropagate)
         CVBufferSetAttachment(imageBuffer, kCVImageBufferTransferFunctionKey,
-                              srgbDecode ? kCVImageBufferTransferFunction_sRGB
-                                         : colorimetry.transferFunction,
-                              .shouldPropagate)
+                              colorimetry.transferFunction, .shouldPropagate)
         CVBufferSetAttachment(imageBuffer, kCVImageBufferYCbCrMatrixKey,
                               colorimetry.yCbCrMatrix, .shouldPropagate)
 
-        if presentedColorimetry != colorimetry || presentedSRGBDecode != srgbDecode {
+        if presentedColorimetry != colorimetry {
             presentedColorimetry = colorimetry
-            presentedSRGBDecode = srgbDecode
-            presentedColorSpace = CGColorSpace(name: srgbDecode ? colorimetry.sRGBDecodedCGColorSpaceName
-                                                                : colorimetry.cgColorSpaceName)
+            presentedColorSpace = CGColorSpace(name: colorimetry.cgColorSpaceName)
         }
         if let presentedColorSpace {
             CVBufferSetAttachment(imageBuffer, kCVImageBufferCGColorSpaceKey,

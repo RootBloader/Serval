@@ -59,13 +59,15 @@ enum Colorimetry: Sendable, Hashable {
         }
     }
 
-    /// `kCVImageBufferTransferFunction_*`, the opto-electronic curve. SDR
-    /// shares the Rec.709 curve whatever the gamut; HDR is PQ. Transfer and
-    /// matrix are independent axes, which is what lets SDR-in-2020 tag
-    /// truthfully.
+    /// `kCVImageBufferTransferFunction_*`, the curve the samples were encoded
+    /// with. HDR is PQ. Every SDR shape is sRGB: Windows draws the desktop with
+    /// that curve and the host encodes the values unchanged, whatever the gamut
+    /// or matrix. A BT.709 tag decodes as BT.1886 on macOS (every mid-grey
+    /// measured landed on encoded^2.4), which shows greys darker than the same
+    /// pixels drawn natively.
     var transferFunction: CFString {
         switch self {
-        case .rec601, .rec709, .rec2020: kCVImageBufferTransferFunction_ITU_R_709_2
+        case .rec601, .rec709, .rec2020: kCVImageBufferTransferFunction_sRGB
         case .rec2020PQ: kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ
         }
     }
@@ -80,30 +82,11 @@ enum Colorimetry: Sendable, Hashable {
         }
     }
 
-    /// The concrete RGB color space Moonlight-Qt attaches alongside the
-    /// CoreVideo primaries, transfer, and matrix keys. In particular,
+    /// The concrete RGB color space attached alongside the CoreVideo
+    /// primaries, transfer, and matrix keys, naming the same curve. In particular,
     /// ITU-R 2100 PQ is what lets the display layer opt itself into HDR
     /// without writing the layer's dynamic-range property separately.
     var cgColorSpaceName: CFString {
-        switch self {
-        case .rec601: CGColorSpace.sRGB
-        case .rec709: CGColorSpace.itur_709
-        case .rec2020: CGColorSpace.itur_2020
-        case .rec2020PQ: CGColorSpace.itur_2100_PQ
-        }
-    }
-
-    /// The color space for the same gamut under a piecewise-sRGB decode,
-    /// used only when a Caracal host has confirmed the SDR wire carries
-    /// desktop sRGB (Caracal Color, mechanism "srgb").
-    ///
-    /// The default tags above decode as BT.1886 on this OS (measured: every
-    /// mid-gray landed on encoded^2.4), which renders a piecewise-sRGB-encoded
-    /// desktop darker in the mid-tones than the same pixels drawn natively. The
-    /// gamut half of the tag is untouched: sRGB shares Rec.709 primaries, and
-    /// SDR-in-2020 keeps its wide matrix under the sRGB curve, which is what
-    /// `itur_2020_sRGBGamma` says. PQ is not an SDR shape and never re-tags.
-    var sRGBDecodedCGColorSpaceName: CFString {
         switch self {
         case .rec601, .rec709: CGColorSpace.sRGB
         case .rec2020: CGColorSpace.itur_2020_sRGBGamma

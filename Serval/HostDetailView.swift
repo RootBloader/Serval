@@ -718,8 +718,7 @@ private struct HostDetailsCard: View {
                         isOn: $caracalClipboard)
 
             // No live handler either. The white level is named to the host in
-            // the launch query and the profile is sent right after connect,
-            // so a change here is settled state by the next stream.
+            // the launch query, so a change here applies to the next stream.
             QuickToggle(symbol: "sun.max",
                         title: "Caracal Color",
                         isOn: $caracalColor)
