@@ -611,39 +611,6 @@ public struct NvHTTPClient: Sendable {
         }
     }
 
-    // MARK: - Caracal Color
-
-    /// Sends the display profile to the host and returns what it achieved.
-    ///
-    /// A non-2xx answer that still carries the full reply shape is returned,
-    /// not thrown: an apply the host refused with `hostDisplayMode` attached
-    /// is an answer worth logging, and only the caller knows which log line
-    /// it belongs in. Version skew is the transport-level case: an old
-    /// Caracal registers no default POST handler and closes the connection
-    /// without an HTTP response, so "no response at all" maps to
-    /// ``ColorMirrorTransportError/unsupportedOrUnreachable`` and the caller
-    /// changes nothing.
-    public func applyColorProfile(_ request: ColorMirrorRequest) async throws -> ColorMirrorReply {
-        let body = try JSONEncoder().encode(request)
-        let data: Data
-        let http: HTTPURLResponse
-        do {
-            (data, http) = try await post(path: ColorMirrorProtocol.applyPath, body: body,
-                                          timeout: ColorMirrorProtocol.applyTimeout)
-        } catch {
-            throw ColorMirrorTransportError.unsupportedOrUnreachable
-        }
-        if let reply = try? JSONDecoder().decode(ColorMirrorReply.self, from: data) {
-            return reply
-        }
-        struct BareError: Decodable { var error: String? }
-        let token = (try? JSONDecoder().decode(BareError.self, from: data))?.error ?? ""
-        if (200 ..< 300).contains(http.statusCode) {
-            throw ColorMirrorTransportError.malformedReply
-        }
-        throw ColorMirrorTransportError.refused(status: http.statusCode, token: token)
-    }
-
     /// One line naming why a Crate request failed.
     ///
     /// Deliberately not the overlay's business. A person is told the file did

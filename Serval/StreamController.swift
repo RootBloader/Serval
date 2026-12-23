@@ -579,11 +579,6 @@ final class StreamController {
     }
 
     private let video: VideoToolboxRenderer
-    /// Caracal Color's profile mirror. Sends the streamed screen's display
-    /// profile after each connect and flips the SDR tagging switch only on
-    /// the host's confirmation. Nil never happens in practice; it is optional
-    /// only so construction order in `init` stays flexible.
-    private var colorMirror: StreamColorMirror?
     private let audio = AudioEngineRenderer()
     /// Caracal Chat. Built once and started only when the toggle is on, the
     /// same shape as the clipboard coordinator. Nothing it does can stop a
@@ -892,7 +887,7 @@ final class StreamController {
     }
 
     /// Builds the pieces that talk to the host through `client`: the clipboard
-    /// coordinator, the Crate engine and the color mirror. Run again when
+    /// coordinator and the Crate engine. Run again when
     /// `preparation` settles on a different client, before any has started.
     private func makeClientServices() {
         clipboard = nil
@@ -938,11 +933,6 @@ final class StreamController {
                 coordinator?.requestPaste() ?? .sendNow
             }
             clipboard = coordinator
-        }
-        // The closure rather than the renderer itself, so the mirror's reply
-        // path touches one atomic setter and never walks the controller.
-        colorMirror = StreamColorMirror(client: client) { [weak video] on in
-            video?.setSDRDecodeSRGB(on)
         }
     }
 
@@ -1376,12 +1366,6 @@ final class StreamController {
             if StreamPreferences.shared.caracalMic {
                 startMicrophone()
             }
-            // Caracal Color: the profile POST re-fires on every connect the
-            // same way the white pin re-arrives in the launch query. Off the
-            // connect path by construction — it runs on its own task and the
-            // stream never waits for it.
-            colorMirror?.start(requestsHDR: settings.requestsHDR,
-                               screen: targetScreen)
             // Armed with the clipboard session, and torn down with it. Pairing
             // it with the coordinator's own start is what keeps the two from
             // drifting apart across a reconnect.
@@ -2968,10 +2952,6 @@ final class StreamController {
         // The microphone goes with the stream, always. There is no case where
         // it should outlive the thing it was talking to.
         stopMicrophone()
-        // Reverts the SDR tagging switch and says so in the log. The host
-        // restores its own profile slot at session end; this is the client's
-        // half.
-        colorMirror?.stop()
         // The offered files go with the stream. Their bytes were never fetched
         // and can only be fetched through a stream, so leaving them on offer
         // would leave files on the drive that fail the moment anybody opens

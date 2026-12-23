@@ -1839,7 +1839,6 @@ final class AppModel {
         // answer is SDR. The floor sits just above 1 because an SDR-only panel
         // reports potential at or a whisker over 1.
         let displaySupportsHDR = preferences.resolveDisplayHDRCapability(targetScreen)
-        let wcgSummary = StreamColorMirror.negotiationSummary(for: targetScreen)
         // Recorded for the plan a stream runs on, not the provisional one made
         // as Connect is pressed from cached serverinfo.
         if recordsNegotiation {
@@ -1878,11 +1877,6 @@ final class AppModel {
                 "sdrWhiteNits": preferences.caracalColorWhiteLevel(
                     for: targetScreen,
                     requestsHDR: preferences.hdrMode != .off) ?? 0,
-                // The WCG half's decision inputs: which profile the mirror will
-                // send after connect, and whether it qualifies for the host's
-                // copy-the-tags branch or the parametric fallback.
-                "wcgProfile": wcgSummary.name,
-                "wcgMatrixShaper": wcgSummary.matrixShaper,
             ])
         }
         let negotiation = VideoFormatNegotiation.request(

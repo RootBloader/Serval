@@ -8,6 +8,8 @@ What changes in each version of Serval, newest first.
 - Caracal Chat sends a voice packet about every 20 ms. It used to send five at once every 100 ms.
 - The microphone no longer cuts out about 0.2 seconds after some streams start. It was restarting itself.
 - A stereo microphone chosen in Serval no longer loses its second channel when the Mac's default input is mono.
+- SDR streams always decode with the sRGB curve Windows draws with. With Caracal Color off, mid-grey showed about 12% too dark.
+- Caracal Color no longer sends the Mac display's colour profile to Windows. It made colour-managed apps shift their colours: on a P3 display, pure red in Edge arrived as EA3323.
 
 ## [1.10.9] - 2026-12-22
 

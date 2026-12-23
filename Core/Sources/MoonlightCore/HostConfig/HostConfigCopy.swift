@@ -170,7 +170,7 @@ public enum HostConfigCopy {
         "dd_hdr_option": "Allows Windows to toggle HDR on the virtual or physical display when a client asks for an HDR stream, and back off when it ends.",
         "dd_config_revert_delay": "Milliseconds the host waits after the last client leaves before putting the display arrangement back. The 60000 default waits 60 seconds for a reconnect.",
         "dd_config_revert_on_disconnect": "Puts the display arrangement back the moment a client drops, instead of waiting out the delay above.",
-        "caracal_color": "Lets a streaming client set the streamed display's SDR brightness and color profile to match its own screen for the session. Everything is put back when the stream ends.",
+        "caracal_color": "Lets a streaming client set the streamed display's SDR brightness to match its own screen during an HDR stream. It's put back when the stream ends.",
         "dd_mode_remapping": "Rewrites specific client resolution and fps requests into different final display modes, as from-to rules.",
         "dd_wa_hdr_toggle_delay": "Waits this many milliseconds after an HDR switch, then toggles HDR off and on again, for displays that come up black. 0 skips it.",
         "dd_wa_dummy_plug_hdr10": "Forces 30 Hz and HDR10 on a physical dummy plug, which advertises modes it cannot really drive.",

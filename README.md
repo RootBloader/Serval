@@ -88,7 +88,7 @@ It's off until you turn it on, from Quick settings on the host's page or with Co
 
 ## Caracal Color
 
-Serval sends the colour profile of the display the stream opens on, and the host applies it to the streamed display. On non-Apple displays it also pins the Windows SDR white level in HDR, to 200 nits. [DEBUGGING.md](DEBUGGING.md#hdr-and-colour) has a command that changes the level.
+Caracal Color keeps white the same on both computers in HDR. When the stream opens on a non-Apple display, the host sets the Windows SDR brightness to 200 nits and puts it back when the stream ends. SDR streams don't need it: Serval decodes them with the sRGB curve Windows draws the desktop with. [DEBUGGING.md](DEBUGGING.md#hdr-and-colour) has a command that changes the level.
 
 ## Pairing and host settings
 

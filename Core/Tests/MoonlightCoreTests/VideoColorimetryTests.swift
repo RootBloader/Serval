@@ -43,14 +43,31 @@ private func bigEndianUInt32(_ data: Data, at offset: Int) -> UInt32 {
         #expect(Colorimetry.rec2020PQ.isHDR)
         // PQ is the only case that carries the ST 2084 transfer function.
         #expect(Colorimetry.rec2020PQ.transferFunction == kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ)
-        #expect(Colorimetry.rec709.transferFunction == kCVImageBufferTransferFunction_ITU_R_709_2)
     }
 
-    @Test func concreteColorSpacesMatchMoonlightQt() {
+    /// Windows draws an SDR desktop with the sRGB curve and the host encodes
+    /// those values unchanged. macOS decodes BT.709 as BT.1886, which darkens
+    /// every mid-tone, so no SDR shape may carry that tag.
+    @Test func everySDRShapeDecodesWithTheSRGBCurve() {
+        for shape in [Colorimetry.rec601, .rec709, .rec2020] {
+            #expect(shape.transferFunction == kCVImageBufferTransferFunction_sRGB)
+        }
         #expect(Colorimetry.rec601.cgColorSpaceName == CGColorSpace.sRGB)
-        #expect(Colorimetry.rec709.cgColorSpaceName == CGColorSpace.itur_709)
-        #expect(Colorimetry.rec2020.cgColorSpaceName == CGColorSpace.itur_2020)
+        #expect(Colorimetry.rec709.cgColorSpaceName == CGColorSpace.sRGB)
+        #expect(Colorimetry.rec2020.cgColorSpaceName == CGColorSpace.itur_2020_sRGBGamma)
         #expect(Colorimetry.rec2020PQ.cgColorSpaceName == CGColorSpace.itur_2100_PQ)
+    }
+
+    /// The same check in light rather than in tags: encoded mid-grey has to
+    /// come out at sRGB's 0.214, not at BT.1886's 0.189.
+    @Test func encodedMidGreyDecodesToSRGBLight() throws {
+        let linear = try #require(CGColorSpace(name: CGColorSpace.extendedLinearSRGB))
+        for shape in [Colorimetry.rec709, .rec2020] {
+            let space = try #require(CGColorSpace(name: shape.cgColorSpaceName))
+            let grey = try #require(CGColor(colorSpace: space, components: [0.5, 0.5, 0.5, 1]))
+            let light = try #require(grey.converted(to: linear, intent: .relativeColorimetric, options: nil)?.components)
+            #expect(abs(light[1] - 0.214) < 0.002)
+        }
     }
 
     @Test func aTenBitHDRFrameResolvesToPQ() {
@@ -75,16 +92,16 @@ private func bigEndianUInt32(_ data: Data, at offset: Int) -> UInt32 {
 
     /// Colour space and dynamic range are independent axes. A host that codes
     /// SDR content in Rec.2020 (Sunshine's "SDR (Rec. 2020)") gets the 2020
-    /// matrix and primaries under the SDR curve, not a Rec.709 mis-tag: the
+    /// matrix and primaries under the sRGB curve, not a Rec.709 mis-tag: the
     /// wrong matrix shifts every saturated colour.
-    @Test func sdrInRec2020TagsTheWideMatrixUnderTheSDRCurve() {
+    @Test func sdrInRec2020TagsTheWideMatrixUnderTheSRGBCurve() {
         let frame = Colorimetry.forFrame(codec: VideoCodec.hevc, hdrActive: false,
                                          colorSpaceCode: UInt8(COLORSPACE_REC_2020))
         #expect(frame == .rec2020)
         #expect(!frame.isHDR)
         #expect(frame.colorPrimaries == kCVImageBufferColorPrimaries_ITU_R_2020)
         #expect(frame.yCbCrMatrix == kCVImageBufferYCbCrMatrix_ITU_R_2020)
-        #expect(frame.transferFunction == kCVImageBufferTransferFunction_ITU_R_709_2)
+        #expect(frame.transferFunction == kCVImageBufferTransferFunction_sRGB)
     }
 }
 
