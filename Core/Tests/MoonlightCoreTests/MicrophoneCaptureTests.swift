@@ -293,57 +293,44 @@ import Testing
         }
     }
 
-    @Test func theConvertedScratchIsNeverFilledToItsLimit() throws {
-        // This is the test the slack number came from, and it is worth keeping
-        // because the failure it catches is silent. AVAudioConverter does not
-        // emit frames * ratio per pass, it emits in bursts: at 88.2 kHz, fed
-        // 7526-frame chunks whose proportional answer is 4096, it asked to
-        // write 5963 frames in one pass. With a buffer sized to the
-        // proportional count plus 1024 it filled the buffer exactly, kept the
-        // rest, and the backlog inside it became latency that never came back.
-        // Nothing threw and no counter moved.
+    @Test func theResamplerKeepsUpAtEveryRateAndCallbackSize() throws {
+        // The failure this catches is silent. AudioConverter can emit more than
+        // frames * ratio in one pass: at 88.2 kHz, fed 7526-frame chunks whose
+        // proportional answer is 4096, it asked to write 5963. With a buffer
+        // sized to the proportional count plus 1024 it filled the buffer
+        // exactly, kept the rest, and the backlog inside it became latency that
+        // never came back. Nothing threw and no counter moved.
         for rate in Self.rates where rate != Self.encoderRate {
             let plan = Self.plan(rate)
-            guard let input = AVAudioFormat(commonFormat: .pcmFormatFloat32,
-                                            sampleRate: rate, channels: 1, interleaved: false),
-                  let target = AVAudioFormat(commonFormat: .pcmFormatFloat32,
-                                             sampleRate: Self.encoderRate, channels: 1, interleaved: false),
-                  let converter = AVAudioConverter(from: input, to: target),
-                  let chunk = AVAudioPCMBuffer(pcmFormat: input,
-                                               frameCapacity: AVAudioFrameCount(plan.tapFrames)),
-                  let converted = AVAudioPCMBuffer(pcmFormat: target,
-                                                   frameCapacity: AVAudioFrameCount(plan.convertedFrames))
-            else {
-                Issue.record("no converter for \(Int(rate)) Hz")
-                continue
-            }
-            chunk.frameLength = chunk.frameCapacity
-
-            var produced = 0
-            let passes = 200
-            for _ in 0..<passes {
-                converted.frameLength = converted.frameCapacity
-                var supplied = false
-                let status = converter.convert(to: converted, error: nil) { _, outStatus in
-                    if supplied {
-                        outStatus.pointee = .noDataNow
-                        return nil
-                    }
-                    supplied = true
-                    outStatus.pointee = .haveData
-                    return chunk
+            for frames in [128, 512, plan.tapFrames] {
+                guard let input = AVAudioFormat(commonFormat: .pcmFormatFloat32,
+                                                sampleRate: rate, channels: 1, interleaved: false),
+                      let target = AVAudioFormat(commonFormat: .pcmFormatFloat32,
+                                                 sampleRate: Self.encoderRate, channels: 1, interleaved: false),
+                      let resampler = MicrophoneResampler(from: input, to: target,
+                                                          capacity: AVAudioFrameCount(plan.convertedFrames))
+                else {
+                    Issue.record("no resampler for \(Int(rate)) Hz")
+                    continue
                 }
-                #expect(status != .error, "\(Int(rate)) Hz failed to convert")
-                #expect(converted.frameLength < converted.frameCapacity,
-                        "\(Int(rate)) Hz filled all \(converted.frameCapacity) frames, so it wanted more")
-                produced += Int(converted.frameLength)
+                var chunk = [Float](repeating: 0.5, count: frames)
+                let proportional = Double(frames) * Self.encoderRate / rate
+                var produced = 0
+                for pass in 1...200 {
+                    let count = chunk.withUnsafeMutableBufferPointer {
+                        resampler.convert($0.baseAddress!, frames: frames)?.count ?? 0
+                    }
+                    #expect(count < resampler.capacity,
+                            "\(Int(rate)) Hz filled all \(resampler.capacity) frames, so it wanted more")
+                    produced += count
+                    // The filter holds back up to 96 frames, 2 ms, and that is
+                    // all of it. Any more is a backlog, or a pass that emitted
+                    // nothing and left the next one to catch up.
+                    let lag = proportional * Double(pass) - Double(produced)
+                    #expect(lag >= -1 && lag <= 97,
+                            "\(Int(rate)) Hz in \(frames)-frame chunks was \(lag) frames behind after \(pass)")
+                }
             }
-
-            // And nothing backed up: what came out over 200 chunks is what the
-            // ratio says, minus the resampler's own priming.
-            let proportional = Double(plan.tapFrames * passes) * Self.encoderRate / rate
-            #expect(Double(produced) > proportional - 512,
-                    "\(Int(rate)) Hz produced \(produced) frames for an expected \(Int(proportional))")
         }
     }
 

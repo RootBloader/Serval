@@ -1,4 +1,5 @@
 import AVFAudio
+import AudioToolbox
 import CoreAudio
 import Foundation
 import Synchronization
@@ -546,16 +547,15 @@ struct MicrophoneCapturePlan: Equatable {
     /// Slack on the converted buffer, on top of the proportional count.
     ///
     /// Sized from a measurement rather than a guess, because the guess was
-    /// wrong. `AVAudioConverter` does not emit `frames * ratio` per pass: it
-    /// emits in bursts of its own choosing. Feeding it 7526-frame chunks at
-    /// 88.2 kHz, where the proportional answer is 4096, it asked to write as
-    /// many as 5963 frames in one pass, 1867 over. Every other rate from 8 kHz
-    /// to 192 kHz asked for the proportional count exactly. A buffer that is
-    /// too small does not fail loudly, which is what makes this worth pinning
-    /// down: the converter fills what it is given, keeps the rest, and the
-    /// backlog inside it becomes mouth-to-ear latency that never comes back.
-    /// 4096 frames is more than twice the worst measured overshoot and costs
-    /// 16 KB. `MicrophoneCaptureTests.theConvertedScratchIsNeverFilledToItsLimit`
+    /// wrong. AudioConverter does not always emit `frames * ratio` per pass:
+    /// fed 7526-frame chunks at 88.2 kHz, where the proportional answer is
+    /// 4096, it asked to write as many as 5963 frames in one pass, 1867 over.
+    /// Every other rate from 8 kHz to 192 kHz asked for the proportional count
+    /// exactly. A buffer that is too small does not fail loudly: the converter
+    /// fills what it is given, keeps the rest, and the backlog inside it
+    /// becomes mouth-to-ear latency that never comes back. 4096 frames is more
+    /// than twice the worst measured overshoot and costs 16 KB.
+    /// `MicrophoneCaptureTests.theResamplerKeepsUpAtEveryRateAndCallbackSize`
     /// runs the real converter at every rate and fails if any of them clamps.
     static let convertedSlackFrames = 4_096
 
@@ -625,20 +625,18 @@ struct MicrophoneCapturePlan: Equatable {
 /// reading, and the old closure keeps the old buffers alive for as long as it
 /// exists.
 final class MicrophoneTap: @unchecked Sendable {
-    // @unchecked because AVAudioConverter and AVAudioPCMBuffer are not
+    // @unchecked because MicrophoneResampler and AVAudioPCMBuffer are not
     // Sendable. What makes it safe is that exactly one thread ever calls
     // `receive`, the HAL I/O thread this was installed on, and nothing else
     // touches any of it.
 
     let plan: MicrophoneCapturePlan
-    /// nil when the device already runs at the encoder's rate.
-    private let converter: AVAudioConverter?
-    /// The downmix result, mono at the device's rate. Also the converter's
+    /// nil when the device already runs at the encoder's rate, in which case
+    /// ``mono`` is already what the ring wants.
+    private let resampler: MicrophoneResampler?
+    /// The downmix result, mono at the device's rate. Also the resampler's
     /// input when there is one.
     private let mono: AVAudioPCMBuffer
-    /// Mono at the encoder's rate. nil when no conversion happens, in which
-    /// case ``mono`` is already what the ring wants.
-    private let converted: AVAudioPCMBuffer?
     private let ring: AudioRingBuffer
     private let wake: DispatchSemaphore
 
@@ -655,18 +653,15 @@ final class MicrophoneTap: @unchecked Sendable {
         else { return nil }
 
         if plan.needsRateConversion {
-            // Mono to mono, one rate to another. This is the conversion
-            // AVAudioConverter is reliable at, and by the time it runs there is
-            // no channel layout left for it to have an opinion about.
-            guard let converter = AVAudioConverter(from: monoInput, to: target),
-                  let converted = AVAudioPCMBuffer(pcmFormat: target,
-                                                   frameCapacity: AVAudioFrameCount(plan.convertedFrames))
+            // Mono to mono, one rate to another. By the time it runs there is
+            // no channel layout left for the converter to have an opinion about.
+            guard let resampler = MicrophoneResampler(from: monoInput,
+                                                      to: target,
+                                                      capacity: AVAudioFrameCount(plan.convertedFrames))
             else { return nil }
-            self.converter = converter
-            self.converted = converted
+            self.resampler = resampler
         } else {
-            self.converter = nil
-            self.converted = nil
+            self.resampler = nil
         }
 
         self.plan = plan
@@ -753,28 +748,78 @@ final class MicrophoneTap: @unchecked Sendable {
     /// Puts the mono scratch in the ring, resampling on the way when the device
     /// is not already at the encoder's rate. Returns whether anything landed.
     private func deliver(frames: Int) -> Bool {
-        guard let converter, let converted else {
-            guard let data = mono.floatChannelData?[0] else { return false }
+        guard let data = mono.floatChannelData?[0] else { return false }
+        guard let resampler else {
             return ring.write(UnsafeBufferPointer(start: data, count: frames))
         }
+        guard let converted = resampler.convert(data, frames: frames) else { return false }
+        return ring.write(converted)
+    }
+}
 
-        converted.frameLength = converted.frameCapacity
-        var supplied = false
-        var error: NSError?
-        let status = converter.convert(to: converted, error: &error) { [mono] _, outStatus in
-            // The converter asks repeatedly; there is exactly one input buffer
-            // per chunk, so the second ask ends the pass.
-            if supplied {
-                outStatus.pointee = .noDataNow
-                return nil
+/// Takes one mono stream from the device's rate to the encoder's.
+///
+/// This is AudioConverter's C interface because `AVAudioConverter` allocates
+/// three times per call for its input block, and this runs in the input
+/// callback. Both give the same samples: compared at eight rates from 8 to
+/// 192 kHz in chunks of 128, 512 and 3840 frames, the difference was 0.
+final class MicrophoneResampler {
+    /// What the input callback has left to hand over in this pass.
+    private struct Pending {
+        var samples: UnsafeMutablePointer<Float>?
+        var frames: UInt32
+    }
+
+    /// Ends a pass once its one chunk is used. Any error does that, and the
+    /// converter keeps what it has already produced.
+    private static let outOfInput: OSStatus = 1
+
+    private let converter: AudioConverterRef
+    private let output: AVAudioPCMBuffer
+    private let pending: UnsafeMutablePointer<Pending>
+
+    /// Frames ``convert(_:frames:)`` has room for. Filling it exactly means the
+    /// converter wanted to write more.
+    var capacity: Int { Int(output.frameCapacity) }
+
+    init?(from source: AVAudioFormat, to target: AVAudioFormat, capacity: AVAudioFrameCount) {
+        guard let output = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return nil }
+        var converter: AudioConverterRef?
+        guard AudioConverterNew(source.streamDescription, target.streamDescription, &converter) == noErr,
+              let converter else { return nil }
+        self.converter = converter
+        self.output = output
+        self.pending = .allocate(capacity: 1)
+        pending.initialize(to: Pending(samples: nil, frames: 0))
+    }
+
+    deinit {
+        AudioConverterDispose(converter)
+        pending.deallocate()
+    }
+
+    /// Converts one chunk. The result is valid until the next call.
+    func convert(_ samples: UnsafeMutablePointer<Float>, frames: Int) -> UnsafeBufferPointer<Float>? {
+        pending.pointee = Pending(samples: samples, frames: UInt32(frames))
+        output.frameLength = output.frameCapacity
+        var produced = output.frameCapacity
+        let status = AudioConverterFillComplexBuffer(converter, { _, packets, list, _, context in
+            guard let pending = context?.assumingMemoryBound(to: Pending.self),
+                  pending.pointee.frames > 0 else {
+                packets.pointee = 0
+                return MicrophoneResampler.outOfInput
             }
-            supplied = true
-            outStatus.pointee = .haveData
-            return mono
-        }
-        guard status != .error, converted.frameLength > 0,
-              let data = converted.floatChannelData?[0] else { return false }
-        return ring.write(UnsafeBufferPointer(start: data, count: Int(converted.frameLength)))
+            list.pointee.mNumberBuffers = 1
+            list.pointee.mBuffers.mNumberChannels = 1
+            list.pointee.mBuffers.mData = UnsafeMutableRawPointer(pending.pointee.samples)
+            list.pointee.mBuffers.mDataByteSize = pending.pointee.frames * UInt32(MemoryLayout<Float>.size)
+            packets.pointee = pending.pointee.frames
+            pending.pointee.frames = 0
+            return noErr
+        }, pending, &produced, output.mutableAudioBufferList, nil)
+        guard status == noErr || status == Self.outOfInput, produced > 0,
+              let data = output.floatChannelData?[0] else { return nil }
+        return UnsafeBufferPointer(start: data, count: Int(produced))
     }
 }
 
