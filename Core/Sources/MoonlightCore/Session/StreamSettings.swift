@@ -230,10 +230,6 @@ public struct StreamSettings: Sendable, Hashable {
     /// ``supportedVideoFormats``; the caller that sets one sets the other, via
     /// ``VideoFormatNegotiation``.
     public var requestsHDR: Bool
-    /// Whether the client waits for its display's v-sync before handing over a
-    /// decoded frame. This is client-only and is not written to the C core's
-    /// `STREAM_CONFIGURATION`.
-    public var vSyncEnabled: Bool
 
     /// 1080p60 at 20 Mbps over H.264, the shape every host can serve.
     ///
@@ -252,8 +248,7 @@ public struct StreamSettings: Sendable, Hashable {
                 clientRefreshRateX100: Int = 0,
                 streamingRemotely: StreamingRemotely = .auto,
                 encryptionFlags: EncryptionFlags = .all,
-                requestsHDR: Bool = false,
-                vSyncEnabled: Bool = false) {
+                requestsHDR: Bool = false) {
         self.width = width
         self.height = height
         self.fps = fps
@@ -265,7 +260,6 @@ public struct StreamSettings: Sendable, Hashable {
         self.streamingRemotely = streamingRemotely
         self.encryptionFlags = encryptionFlags
         self.requestsHDR = requestsHDR
-        self.vSyncEnabled = vSyncEnabled
     }
 
     /// Rejects the values the C core would either assert on or silently

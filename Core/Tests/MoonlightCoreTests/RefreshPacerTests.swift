@@ -21,6 +21,8 @@ import Testing
     private struct Handover: Equatable {
         let time: Int64
         let frame: Int
+        /// The opening of the refresh the pacer booked it for.
+        let booked: Int64
     }
 
     /// Does what the presenter does with each decision. Its timer runs up to
@@ -37,33 +39,34 @@ import Testing
                 if wakeup < until { wakeup = until + 70_000 + lateness.next(50_000) }
                 if wakeup <= now {
                     pacer.holdEnded(at: wakeup, refresh: refresh)
-                    handovers.append(Handover(time: wakeup, frame: frame - 1))
+                    handovers.append(Handover(time: wakeup, frame: frame - 1, booked: pacer.filledOpening ?? 0))
                 }
             }
             if pacer.frameArrived(at: now, refresh: refresh) == .show {
-                handovers.append(Handover(time: now, frame: frame))
+                handovers.append(Handover(time: now, frame: frame, booked: pacer.filledOpening ?? 0))
             }
         }
         return handovers
     }
 
-    /// The share of refreshes that repeat a picture, when drawing starts
-    /// 0.53 ms after each refresh and takes what it was given 0.5 ms earlier.
-    private func repeatedShare(_ handovers: [Handover], period: Int64) -> Double {
-        var next = 0
-        var repeats = 0
-        let first = handovers[0].time / period + 2
-        let last = handovers[handovers.count - 1].time / period
-        for refresh in first..<last {
-            let cutoff = refresh * period + 30_000
-            var isNew = false
-            while next < handovers.count, handovers[next].time <= cutoff {
-                isNew = handovers[next].time > cutoff - period
-                next += 1
-            }
-            if !isNew { repeats += 1 }
+    /// Every frame handed over the moment it arrives, booked for the refresh
+    /// it arrived in.
+    private func unpaced(_ arrivals: [Int64], period: Int64) -> [Handover] {
+        let refresh = RefreshPacer.Refresh(time: 0, period: period)
+        return arrivals.enumerated().map {
+            Handover(time: $0.element, frame: $0.offset, booked: refresh.opening(at: $0.element))
         }
-        return Double(repeats) / Double(last - first)
+    }
+
+    /// What the display makes of the bookings. Each sample is stamped for the
+    /// refresh it was booked for, so a refresh shows the last frame booked for
+    /// it: one with no booking repeats the picture before it, & every other
+    /// frame booked for one refresh is lost.
+    private func display(_ handovers: [Handover], period: Int64) -> (repeated: Int, lost: Int, refreshes: Int) {
+        let booked = handovers.map { $0.booked / period }
+        let filled = Set(booked).count
+        let refreshes = Int(booked[booked.count - 1] - booked[0]) + 1
+        return (refreshes - filled, booked.count - filled, refreshes)
     }
 
     /// Mean time from a frame's arrival to its handover.
@@ -81,43 +84,65 @@ import Testing
     /// Steps of 0.1 ms, because the offsets that lose frames can span under a
     /// millisecond of a 16.7 ms refresh.
     @Test(arguments: [(at60, 600_000), (at60, 1_500_000), (at120, 600_000), (at240, 600_000)] as [(Int64, Int64)])
-    func fewRefreshesRepeatWhereverTheStreamLands(period: Int64, jitter: Int64) {
-        var worstAtOnce = 0.0
+    func fewRefreshesRepeatOrLoseAFrameWhereverTheStreamLands(period: Int64, jitter: Int64) {
+        var worstUnpaced = 0.0
         var worst = (share: 0.0, offset: Int64(0))
         for offset in stride(from: 0, to: period, by: 100_000) {
             let arrivals = stream(every: period, offset: offset, jitter: jitter, frames: 1000)
-            let atOnce = arrivals.enumerated().map { Handover(time: $0.element, frame: $0.offset) }
-            worstAtOnce = max(worstAtOnce, repeatedShare(atOnce, period: period))
-            let share = repeatedShare(pace(arrivals, period: period), period: period)
+            let atOnce = display(unpaced(arrivals, period: period), period: period)
+            worstUnpaced = max(worstUnpaced, Double(atOnce.repeated) / Double(atOnce.refreshes))
+            let handovers = pace(arrivals, period: period)
+            // Each is handed over before the refresh it's booked for stops
+            // taking frames.
+            #expect(handovers.allSatisfy { $0.time <= $0.booked + period - RefreshPacer.handoverLead })
+            let paced = display(handovers, period: period)
+            let share = Double(paced.repeated + paced.lost) / Double(paced.refreshes)
             if share > worst.share { worst = (share, offset) }
         }
-        #expect(worst.share < 0.03, "at \(worst.offset) ns")
+        #expect(worst.share < 0.01, "at \(worst.offset) ns")
         // The model has to reproduce the loss for the check above to mean anything.
-        #expect(worstAtOnce > 0.15)
+        #expect(worstUnpaced > 0.15)
     }
 
-    @Test func framesWellBeforeTheCutoffAreNeverHeld() {
+    /// A frame goes out when it arrives, up to 0.15 ms before the next
+    /// refresh, booked for the refresh it arrived in.
+    @Test func aFrameGoesOutAtAnyMomentOfItsRefresh() {
+        for offset in stride(from: Int64(0), through: Self.at240 - RefreshPacer.handoverLead, by: 50_000) {
+            let refresh = RefreshPacer.Refresh(time: 0, period: Self.at240)
+            var pacer = RefreshPacer()
+            #expect(pacer.frameArrived(at: 10 * Self.at240 + offset, refresh: refresh) == .show, "at \(offset) ns")
+            #expect(pacer.filledOpening == 10 * Self.at240)
+        }
+    }
+
+    @Test func framesInTheMiddleOfARefreshAreNeverHeld() {
         let arrivals = stream(every: Self.at240, offset: 2_000_000, jitter: 600_000)
-        #expect(pace(arrivals, period: Self.at240).map(\.time) == arrivals)
+        let handovers = pace(arrivals, period: Self.at240)
+        #expect(handovers.map(\.time) == arrivals)
+        let shown = display(handovers, period: Self.at240)
+        #expect(shown.repeated == 0)
+        #expect(shown.lost == 0)
     }
 
-    @Test func aFrameTooCloseToTheCutoffWaitsForTheNextRefresh() {
+    @Test func aFrameTooCloseToTheNextRefreshWaitsForIt() {
         let refresh = RefreshPacer.Refresh(time: 0, period: Self.at240)
-        let closing = refresh.closing(after: RefreshPacer.opensAfterRefresh)
-        #expect(closing == Self.at240 - RefreshPacer.closesBeforeRefresh)
+        let closing = refresh.closing(after: 0)
+        #expect(closing == Self.at240 - RefreshPacer.handoverLead)
         var early = RefreshPacer()
         #expect(early.frameArrived(at: closing, refresh: refresh) == .show)
+        #expect(early.filledOpening == 0)
         var late = RefreshPacer()
-        #expect(late.frameArrived(at: closing + 1, refresh: refresh)
-                == .hold(until: Self.at240 + RefreshPacer.opensAfterRefresh))
+        #expect(late.frameArrived(at: closing + 1, refresh: refresh) == .hold(until: Self.at240))
+        late.holdEnded(at: Self.at240, refresh: refresh)
+        #expect(late.filledOpening == Self.at240)
     }
 
     @Test func aSecondFrameInOneRefreshWaitsAndTheNewestTakesItsPlace() {
         let refresh = RefreshPacer.Refresh(time: 0, period: Self.at240)
-        let next = Self.at240 + RefreshPacer.opensAfterRefresh
+        let next = Self.at240
         var pacer = RefreshPacer()
-        #expect(pacer.frameArrived(at: 1_000_000, refresh: refresh) == .show)
-        #expect(pacer.frameArrived(at: 2_000_000, refresh: refresh) == .hold(until: next))
+        #expect(pacer.frameArrived(at: 500_000, refresh: refresh) == .show)
+        #expect(pacer.frameArrived(at: 1_000_000, refresh: refresh) == .hold(until: next))
         #expect(pacer.frameArrived(at: 3_500_000, refresh: refresh) == .keepHolding)
         pacer.holdEnded(at: next, refresh: refresh)
         #expect(pacer.filledOpening == next)
@@ -132,11 +157,14 @@ import Testing
         let held = handovers.filter { $0.time != arrivals[$0.frame] }
         #expect(!held.isEmpty)
         #expect(held.allSatisfy { (50...(50 + RefreshPacer.framesBeforeRelease(period: Self.at240))).contains($0.frame) })
-        #expect(handovers.last == Handover(time: arrivals[199], frame: 199))
-        // Ending the hold gives one refresh two frames.
-        let refresh = RefreshPacer.Refresh(time: 0, period: Self.at240)
-        let openings = Set(handovers.map { refresh.opening(at: $0.time) })
-        #expect(openings.count == arrivals.count - 1)
+        #expect(handovers.last?.frame == 199)
+        #expect(handovers.last?.time == arrivals[199])
+        // The late frame left one refresh without a frame, & ending the hold
+        // gave one refresh two.
+        let shown = display(handovers, period: Self.at240)
+        #expect(handovers.count == arrivals.count)
+        #expect(shown.repeated == 1)
+        #expect(shown.lost == 1)
     }
 
     @Test func aStreamFasterThanTheDisplayShowsItsNewestFrame() {
@@ -145,19 +173,25 @@ import Testing
         for (handover, next) in zip(handovers, handovers.dropFirst()) {
             // The timer's own lateness is all that varies.
             #expect(abs(next.time - handover.time - Self.at60) <= 100_000)
+            #expect(next.booked - handover.booked == Self.at60)
         }
         for handover in handovers {
             #expect(handover.time - arrivals[handover.frame] < Self.at240 + 600_000)
+            // Handed over in the refresh it's booked for, before that stops
+            // taking frames.
+            #expect((0...Self.at60 - RefreshPacer.handoverLead).contains(handover.time - handover.booked))
         }
     }
 
-    /// Once the first few frames have shown the rate, nothing is held.
-    @Test(arguments: [(at60, at240), (at60, at120), (at90, at120)])
-    func aStreamWithRefreshesToSpareNeverWaits(interval: Int64, period: Int64) {
-        for step in 0..<8 {
-            let arrivals = stream(every: interval, offset: period * Int64(step) / 8, jitter: 600_000)
+    /// Once the first few frames have shown the rate, nothing is held, & each
+    /// frame is booked for a refresh no other has.
+    @Test(arguments: [(at60, at240), (at60, at120), (at90, at120), (5_555_556, at240)] as [(Int64, Int64)])
+    func aStreamWithRefreshesToSpareNeverWaitsOrSharesARefresh(interval: Int64, period: Int64) {
+        for step in 0..<16 {
+            let arrivals = stream(every: interval, offset: period * Int64(step) / 16, jitter: 600_000)
             let handovers = pace(arrivals, period: period).filter { $0.frame > 100 }
-            #expect(handovers.map(\.time) == Array(arrivals.dropFirst(101)))
+            #expect(handovers.map(\.time) == Array(arrivals.dropFirst(101)), "step \(step)")
+            #expect(display(handovers, period: period).lost == 0, "step \(step)")
         }
     }
 
@@ -165,19 +199,38 @@ import Testing
     @Test func aFrameShownAfterTheClosingFillsTheNextRefresh() {
         let refresh = RefreshPacer.Refresh(time: 0, period: Self.at240)
         var pacer = RefreshPacer()
-        for frame in 0..<100 { _ = pacer.frameArrived(at: Self.at60 * Int64(frame) + 1_000_000, refresh: refresh) }
-        let opening = 400 * Self.at240 + RefreshPacer.opensAfterRefresh
-        let late = refresh.closing(after: opening) + 100_000
+        for frame in 0..<100 { _ = pacer.frameArrived(at: Self.at60 * Int64(frame) + 2_000_000, refresh: refresh) }
+        let opening = 400 * Self.at240
+        let late = refresh.closing(after: opening) + 50_000
         #expect(pacer.frameArrived(at: late, refresh: refresh) == .show)
         #expect(pacer.filledOpening == opening + Self.at240)
         let afterNext = opening + 2 * Self.at240
-        #expect(pacer.frameArrived(at: late + 200_000, refresh: refresh) == .hold(until: afterNext))
+        #expect(pacer.frameArrived(at: late + 50_000, refresh: refresh) == .hold(until: afterNext))
         #expect(pacer.frameArrived(at: opening + Self.at240 + 1, refresh: refresh) == .keepHolding)
+    }
+
+    /// A hold's timer that runs three quarters of a refresh late books the
+    /// refresh after the one it waited for. That refresh has its frame, so the
+    /// next one waits, however long after the handover it arrives.
+    @Test func aRefreshBookedByALateHoldTakesNoOtherFrame() {
+        let refresh = RefreshPacer.Refresh(time: 0, period: Self.at120)
+        var pacer = RefreshPacer()
+        for frame in 0..<200 {
+            #expect(pacer.frameArrived(at: Self.at90 * Int64(frame) + 1_000_000, refresh: refresh) == .show)
+        }
+        let last = Self.at90 * 199 + 1_000_000
+        let waitedFor = refresh.opening(at: last) + Self.at120
+        #expect(pacer.frameArrived(at: last + 1_000_000, refresh: refresh) == .hold(until: waitedFor))
+        pacer.holdEnded(at: waitedFor + Self.at120 * 4 / 5, refresh: refresh)
+        #expect(pacer.filledOpening == waitedFor + Self.at120)
+        #expect(pacer.frameArrived(at: waitedFor + 2 * Self.at120 - 300_000, refresh: refresh)
+                == .hold(until: waitedFor + 2 * Self.at120))
     }
 
     @Test(arguments: [at60, at120, at240])
     func oneLateFrameNeverDelaysTheStreamForLong(period: Int64) {
-        var arrivals = stream(every: period, offset: 2_000_000, jitter: 300_000, frames: 600)
+        var arrivals = stream(every: period, offset: 1_000_000, jitter: 300_000, frames: 600)
+        // Late enough to land in the next frame's refresh.
         arrivals[300] = arrivals[301] - 500_000
         let held = pace(arrivals, period: period).filter { $0.time != arrivals[$0.frame] }
         #expect(!held.isEmpty)
@@ -200,7 +253,7 @@ import Testing
 
     @Test(arguments: [(at60, 15), (at60, 30), (at240, 60)])
     func aStallAndItsBurstDontLookLikeAFasterStream(period: Int64, late: Int) {
-        var arrivals = stream(every: period, offset: 1_500_000, jitter: 300_000, frames: 500)
+        var arrivals = stream(every: period, offset: 900_000, jitter: 300_000, frames: 500)
         let end = 200 + late
         for frame in 200..<end { arrivals[frame] = arrivals[end] - Int64(end - frame) * 1_000_000 }
         let settled = end + RefreshPacer.framesBeforeRelease(period: period) + 2
@@ -209,8 +262,8 @@ import Testing
     }
 
     @Test func refreshesBeforeTheReportedOneCountToo() {
-        let refresh = RefreshPacer.Refresh(time: 100 * Self.at240, period: Self.at240)
-        let first = 100 * Self.at240 + RefreshPacer.opensAfterRefresh
+        let first = 100 * Self.at240
+        let refresh = RefreshPacer.Refresh(time: first, period: Self.at240)
         #expect(refresh.opening(at: first) == first)
         #expect(refresh.opening(at: first - 1) == first - Self.at240)
         #expect(refresh.opening(at: first - Self.at240) == first - Self.at240)
@@ -222,7 +275,7 @@ import Testing
         let before = RefreshPacer.Refresh(time: 0, period: Self.at240)
         let after = RefreshPacer.Refresh(time: 20_000, period: Self.at240)
         var pacer = RefreshPacer()
-        let opening = Self.at240 + RefreshPacer.opensAfterRefresh
+        let opening = Self.at240
         #expect(pacer.frameArrived(at: Self.at240 - 1, refresh: before) == .hold(until: opening))
         pacer.holdEnded(at: opening, refresh: after)
         #expect(pacer.filledOpening == opening + 20_000)

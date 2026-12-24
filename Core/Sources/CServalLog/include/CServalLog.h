@@ -70,16 +70,16 @@ static inline CVReturn ServalDisplayLinkStop(CVDisplayLinkRef _Nonnull displayLi
 
 #ifdef __OBJC__
 #import <AVFoundation/AVFoundation.h>
-#import <IOSurface/IOSurface.h>
-#import <QuartzCore/QuartzCore.h>
 
 /// `AVSampleBufferVideoRenderer.h` marks direct `-enqueueSampleBuffer:`,
 /// `-flush`, `-status`, and `-error` deprecated under `#if defined(__swift__)`
 /// to steer synchronizer-timed playback to `sampleBufferReceiver(adding:)`,
 /// while its own header note advises against combining a render synchronizer
-/// with `kCMSampleAttachmentKey_DisplayImmediately`. Our display-link presenter
-/// paces one `DisplayImmediately` frame per v-sync without a synchronizer, so
-/// these inline wrappers call the non-deprecated Objective-C methods directly.
+/// with `kCMSampleAttachmentKey_DisplayImmediately`. The presenter has no
+/// synchronizer: it stamps each sample for a refresh on the layer's own
+/// host-clock timebase, or marks it `DisplayImmediately` when there's no
+/// refresh to book, so these inline wrappers call the non-deprecated
+/// Objective-C methods directly.
 static inline void ServalVideoRendererFlush(AVSampleBufferVideoRenderer * _Nonnull renderer) {
     [renderer flush];
 }
@@ -98,17 +98,6 @@ static inline bool ServalVideoRendererFailed(AVSampleBufferVideoRenderer * _Nonn
         *errorOut = renderer.error;
     }
     return true;
-}
-
-/// Swift keeps `CALayer` on the main actor. Core Animation takes an explicit
-/// transaction from any thread, and the presentation queue has no run loop to
-/// commit an implicit one, so it's flushed here.
-static inline void ServalLayerShowSurface(CALayer * _Nonnull layer, IOSurfaceRef _Nullable surface) {
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    layer.contents = (__bridge id)surface;
-    [CATransaction commit];
-    [CATransaction flush];
 }
 #endif
 

@@ -4,6 +4,21 @@ What changes in each version of Serval, newest first.
 
 ## [Unreleased]
 
+- A 240 fps stream shows more of its frames. Serval marked every frame show-immediately, & one handed over as macOS picked a frame for the next refresh was replaced before it was shown: a gameplay clip showed 170 to 234 of its 240 frames a second while Serval counted 240. Each frame now carries the time of the refresh it's for, & the same clip shows 239.3 to 239.9. On a bare video layer a frame also reached the display one refresh sooner, 4.2 ms at 240 Hz.
+- A stream uses less graphics power. Every stream now goes through one macOS video layer: two extra layers for HDR are gone, & so is a hidden blur that kept the graphics chip at its top clock. On a fanless Apple silicon laptop playing a 3440 by 1440 gameplay clip at 240 fps, graphics power was 3.87 W before, 0.54 W with only the blur removed, & 0.01 W now.
+- Caracal Color changes two Windows settings, only for an HDR stream, & nothing about how the Mac draws the picture. The Windows SDR brightness is set when the stream starts: 203 nits on an external display, & a built-in display's own white at that moment, from 203 to 480 nits. Windows is also told the panel's own peak where the display states one (993 nits from one monitor's own report, 465 in its 400-nit mode), & the display's HDR headroom times 203 otherwise. With it on, HDR brightness follows macOS's video tone curve again, as it does with it off.
+- Mouse events are no longer held for the main display's refresh. They arrived once per refresh, 16.7 ms apart on a 60 Hz main display, whatever the mouse's own rate. Setting the `input.unsyncedEvents` default to false turns the change off.
+- The pointer in a game keeps one speed while the Mac is busy. Serval reads a game's mouse through GameController & falls back to macOS mouse events when that goes silent. With the main thread behind, a hand that had stopped looked like a silent mouse, & the queued movement was sent a second time. The check now goes by when each movement happened, both sources send the same distance, & `INP-032` in the session log records every switch with its reason.
+- Leaving a game for the Windows desktop no longer changes the pointer's speed in the middle of a movement. With Caracal Cursor on, the switch to desktop motion waits for the hand to pause.
+- The V-Sync setting is gone from Settings & Shortcuts, because every frame is now timed to a display refresh. `serval://configure` still accepts `vsync=` & ignores it, so older scripts don't fail.
+- The pointer lines up with the picture when a stream is letterboxed. Its position was mapped over the whole stream window, black bars included, so the Windows cursor sat away from the Mac's.
+- A game cursor resting against an edge of the Windows desktop keeps its movement along that edge. A mouse report that also leaned outward was dropped whole while Serval decided whether the pointer was leaving the stream.
+- Absolute pointer mode places the cursor more finely than one Mac point. It sent whole points, so a window with fewer points than the Windows desktop has pixels couldn't reach every pixel.
+- The pointer no longer jumps on the first small nudge after Serval parks the hidden cursor close by. A short parking move was subtracted from the next movement whether or not that movement contained it.
+- A mouse wheel that turns several notches inside one report sends that many clicks. It sent one.
+- The statistics overlay redraws only the numbers that changed. A redraw costs a fullscreen stream about 2 frames at 240 Hz, & an overlay whose numbers hold still costs none.
+- Advanced profiling can record five seconds of a stream & play it back without a PC, & can leave out parts of the stream window to measure what each one costs. It also reads the display less often during a stream.
+
 ## [1.10.11] - 2026-12-24
 
 - Serval copes better with frames that arrive together after a short pause. It used to drop the fourth one & ask the host for a whole new picture, 14 times in 1.7 minutes of 240 fps test streams. With this change it didn't once.

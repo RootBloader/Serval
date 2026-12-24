@@ -35,7 +35,7 @@ public struct VideoBuffer: @unchecked Sendable {
 /// What a buffer holds, from the `BUFFER_TYPE_*` constants. Only H.264 and
 /// HEVC split codec configuration out; for anything else every buffer is
 /// ``picture``.
-public enum VideoBufferType: Sendable, Hashable {
+public enum VideoBufferType: String, Codable, Sendable, Hashable {
     case picture
     case sps
     case pps
@@ -58,7 +58,7 @@ public enum VideoBufferType: Sendable, Hashable {
 /// between a game drawing something and this Mac showing it into host, network
 /// and client, which is the first question anyone asks about a stream that
 /// feels slow.
-public struct VideoFrameTiming: Sendable, Hashable {
+public struct VideoFrameTiming: Codable, Sendable, Hashable {
     public var frameNumber: Int
     /// When the core finished receiving the frame, on its own clock. Compare
     /// against `LiGetMicroseconds()` and nothing else: it comes from

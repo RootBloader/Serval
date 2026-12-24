@@ -67,6 +67,8 @@ enum ServalIntentError: Error, CustomLocalizedStringResourceConvertible {
     /// A configure-style intent was given values that must not be saved;
     /// carries the specific problem. Thrown before anything is written.
     case invalidConfiguration(String)
+    case needsAdvancedProfiling
+    case noClip
 
     var localizedStringResource: LocalizedStringResource {
         switch self {
@@ -81,6 +83,8 @@ enum ServalIntentError: Error, CustomLocalizedStringResourceConvertible {
         case .wakeSendFailed(let message): "The wake packets could not be sent: \(message)"
         case .nothingToConfigure: "Nothing to configure: set at least one field."
         case .invalidConfiguration(let problem): "\(problem)"
+        case .needsAdvancedProfiling: "Turn on Advanced profiling first."
+        case .noClip: "No clip is saved. Record one while a stream is running."
         }
     }
 }

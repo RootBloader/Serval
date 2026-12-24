@@ -32,7 +32,6 @@ private let fixedKey = RemoteInputKey(
         #expect(settings.clientRefreshRateX100 == 0)
         #expect(settings.streamingRemotely == .auto)
         #expect(settings.encryptionFlags == .all)
-        #expect(settings.vSyncEnabled == false)
     }
 
     @Test func everyFieldReachesTheStreamConfiguration() {

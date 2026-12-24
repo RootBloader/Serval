@@ -78,6 +78,10 @@ enum ControlURL {
             reply(tag, await diagnostics(query))
         case "extensions":
             reply(tag, await extensions())
+        case "record":
+            reply(tag, await record(query))
+        case "replay":
+            reply(tag, await replay(query))
         default:
             reply(tag, .failure(.init("unknown command \(command); known: \(knownKeys.keys.sorted().joined(separator: " "))")))
         }
@@ -88,7 +92,7 @@ enum ControlURL {
     private static let knownKeys: [String: Set<String>] = [
         "configure": ["width", "height", "matchdisplay", "fps", "followfps", "display", "launchmode",
                       "vsync", "hdr", "codec", "yuv444", "audio", "color", "mic", "remotewifi",
-                      "stats", "profiling"],
+                      "stats", "profiling", "hide"],
         "bitrate": ["scope", "preset", "kbps", "auto"],
         "controls": ["pointer", "gestures", "cursor", "clipboard", "startmenu"],
         "start": ["host", "fullscreen"],
@@ -100,6 +104,8 @@ enum ControlURL {
         "status": ["host", "refresh"],
         "diagnostics": ["kind"],
         "extensions": [],
+        "record": ["seconds"],
+        "replay": ["fullscreen"],
     ]
 
     /// Finds a saved host by name, case-insensitively, with the two failure
@@ -157,7 +163,6 @@ enum ControlURL {
             intent.launchMode = choice
             recognized = true
         }
-        intent.vSync = flag("vsync")
         if let raw = query["hdr"] {
             guard let choice = HDRModeChoice(rawValue: raw) else {
                 return .failure(.init("hdr must be auto, on, or off"))
@@ -185,8 +190,22 @@ enum ControlURL {
         intent.applyRemoteBitrateOnWifi = flag("remotewifi")
         intent.showStatistics = flag("stats")
         intent.advancedProfiling = flag("profiling")
+        if let raw = query["hide"] {
+            let names = raw == "none" ? [] : raw.split(separator: ",").map(String.init)
+            let elements = names.compactMap(StreamElement.init(rawValue:))
+            guard elements.count == names.count else {
+                let known = StreamElement.allCases.map(\.rawValue).joined(separator: ", ")
+                return .failure(.init("hide must be none, or any of \(known), separated by commas"))
+            }
+            intent.hiddenElements = elements
+            recognized = true
+        }
 
-        guard recognized else { return .failure(.init("configure: no fields given")) }
+        // Older scripts send vsync, so it's accepted & changes nothing.
+        guard recognized else {
+            guard query["vsync"] != nil else { return .failure(.init("configure: no fields given")) }
+            return .success("configure: vsync is ignored; every frame is timed to a display refresh")
+        }
         do {
             return .success("configure: " + (try await intent.perform().value ?? ""))
         } catch {
@@ -370,13 +389,38 @@ enum ControlURL {
         return error.localizedDescription
     }
 
-    /// `kind=live|full|summary|stream`. Runs the intent and flattens its lines
-    /// with ` | `, because a reply is one log line.
+    private static func record(_ query: [String: String]) async -> Result<String, ControlError> {
+        let intent = RecordClipIntent()
+        intent.seconds = 5
+        if let raw = query["seconds"] {
+            guard let seconds = Int(raw) else { return .failure(.init("seconds must be a whole number, not \(raw)")) }
+            intent.seconds = seconds
+        }
+        do {
+            return .success("record: " + (try await intent.perform().value ?? ""))
+        } catch {
+            return .failure(.init(intentMessage(error)))
+        }
+    }
+
+    private static func replay(_ query: [String: String]) async -> Result<String, ControlError> {
+        let intent = PlayClipIntent()
+        intent.startInFullscreen = query["fullscreen"].map { $0 != "0" }
+        do {
+            return .success("replay: " + (try await intent.perform().value ?? ""))
+        } catch {
+            return .failure(.init(intentMessage(error)))
+        }
+    }
+
+    /// `kind=live|full|summary|stream|elements`. Runs the intent & flattens its
+    /// lines with ` | `, because a reply is one log line.
     private static func diagnostics(_ query: [String: String]) async -> Result<String, ControlError> {
         let kinds: [String: DiagnosticsKind] = ["live": .liveStats, "full": .fullStats,
-                                                "summary": .lastSummary, "stream": .streamState]
+                                                "summary": .lastSummary, "stream": .streamState,
+                                                "elements": .elements]
         guard let kind = kinds[query["kind"] ?? "live"] else {
-            return .failure(.init("kind must be live, full, summary or stream"))
+            return .failure(.init("kind must be live, full, summary, stream or elements"))
         }
         let intent = GetDiagnosticsIntent()
         intent.kind = kind

@@ -191,9 +191,20 @@ public struct ScrollTranslation: Sendable, Equatable {
 /// loses nothing. Wheel input is notch-faithful instead: macOS scroll
 /// acceleration turns a slow notch into a fraction of a line and a fast one
 /// into several, so accumulating those deltas swallows deliberate single
-/// notches and inflates fast spins. Each wheel event becomes exactly one
-/// click per moved axis, the same per-event floor-and-clamp moonlight-qt
-/// applies on macOS, leaving the host's own wheel settings in charge.
+/// notches & inflates fast spins. Each wheel event becomes one click per
+/// notch on each moved axis, leaving the host's own wheel settings in charge.
+///
+/// The notch count is the event's raw wheel delta
+/// (`kCGScrollWheelEventRawDeltaAxis1` & `2`), which acceleration doesn't
+/// scale: a wheel that turned three notches inside one device report sends
+/// three clicks. An event with no raw delta is one notch, the per-event floor
+/// moonlight-qt applies on macOS.
+///
+/// Notches that macOS merges while the main thread is late still arrive as
+/// one. Measured on macOS 27 with five synthetic one-line wheel events posted
+/// to a process that wasn't reading its queue: the one merged event had a
+/// line delta of 5 & a raw delta of 1. The line delta is the only sum, & it
+/// carries the acceleration.
 public struct ScrollAccumulator: Sendable {
     private var verticalRemainder = 0.0
     private var horizontalRemainder = 0.0
@@ -201,11 +212,15 @@ public struct ScrollAccumulator: Sendable {
 
     public init() {}
 
+    /// `wheelCountHorizontal` & `wheelCountVertical` are the event's raw wheel
+    /// deltas, read only for a wheel. Zero means the event carried none.
     public mutating func consume(horizontal: Double,
                                  vertical: Double,
                                  precise: Bool,
                                  phase: PointerGesturePhase = .none,
-                                 momentumPhase: PointerGesturePhase = .none) -> ScrollTranslation {
+                                 momentumPhase: PointerGesturePhase = .none,
+                                 wheelCountHorizontal: Double = 0,
+                                 wheelCountVertical: Double = 0) -> ScrollTranslation {
         // A began physical phase marks a new gesture. A began momentum phase
         // belongs to the physical gesture that just ended and keeps its tail.
         if phase == .began {
@@ -217,9 +232,10 @@ public struct ScrollAccumulator: Sendable {
         lastInputWasPrecise = precise
 
         if !precise {
-            return ScrollTranslation(vertical: Self.notchClicks(vertical),
-                                     horizontal: Self.notchClicks(horizontal),
-                                     precise: false)
+            return ScrollTranslation(
+                vertical: Self.notchClicks(vertical, count: wheelCountVertical),
+                horizontal: Self.notchClicks(horizontal, count: wheelCountHorizontal),
+                precise: false)
         }
 
         let scale = MouseEventTranslator.highResolutionUnitsPerPoint
@@ -251,10 +267,21 @@ public struct ScrollAccumulator: Sendable {
         horizontalRemainder = 0
     }
 
-    /// One wheel notch, one click, whatever fraction acceleration reported.
-    private static func notchClicks(_ amount: Double) -> Int16 {
+    /// One click per notch, whatever fraction acceleration reported.
+    ///
+    /// The direction is the delta's, because that's the one the natural
+    /// scrolling setting has been applied to. The size is the raw count, held
+    /// between one notch & the lines macOS itself scrolled for the event: a
+    /// device whose raw unit is finer than a notch then sends no more
+    /// than an unmodified Mac app would have scrolled.
+    private static func notchClicks(_ amount: Double, count: Double) -> Int16 {
         guard !amount.isNaN, amount != 0 else { return 0 }
-        return amount.sign == .minus ? -1 : 1
+        var notches = 1.0
+        if count.isFinite {
+            let lines = max(abs(amount).rounded(.up), 1)
+            notches = min(max(abs(count).rounded(), 1), lines, Double(Int8.max))
+        }
+        return amount.sign == .minus ? -Int16(notches) : Int16(notches)
     }
 
     private static func consumeAxis(_ amount: Double,
@@ -293,27 +320,26 @@ public struct PointerPositionSample: Sendable, Equatable {
     public var referenceWidth: Int16
     public var referenceHeight: Int16
 
-    /// Converts an AppKit bottom-left position to the protocol's top-left one.
+    /// Converts an AppKit bottom-left position inside a viewport of the given
+    /// size to the protocol's top-left one.
+    ///
+    /// The position is scaled to the 32,767-unit plane the host maps onto its
+    /// desktop, the one ``init(normalizedTopLeftX:normalizedTopLeftY:)`` uses.
+    /// In whole points against a plane the size of the viewport, a
+    /// 1470-point-wide viewport showing a 3440-pixel desktop would move the
+    /// host cursor 2.3 pixels a step. On the scaled plane a step there is 0.1
+    /// of a host pixel, & the half points a Retina display reports survive.
     public init?(appKitX: Double,
                  appKitY: Double,
                  referenceWidth: Double,
                  referenceHeight: Double) {
         guard appKitX.isFinite, appKitY.isFinite,
               referenceWidth.isFinite, referenceHeight.isFinite,
-              referenceWidth > 0, referenceHeight > 0,
-              referenceWidth <= Double(Int16.max),
-              referenceHeight <= Double(Int16.max) else {
+              referenceWidth > 0, referenceHeight > 0 else {
             return nil
         }
-
-        let width = referenceWidth.rounded(.towardZero)
-        let height = referenceHeight.rounded(.towardZero)
-        guard width > 0, height > 0 else { return nil }
-
-        self.referenceWidth = Int16(width)
-        self.referenceHeight = Int16(height)
-        self.x = Self.coordinate(appKitX, upperBound: width)
-        self.y = Self.coordinate(height - appKitY, upperBound: height)
+        self.init(normalizedTopLeftX: appKitX / referenceWidth,
+                  normalizedTopLeftY: (referenceHeight - appKitY) / referenceHeight)
     }
 
     /// Builds the canonical one-shot position used to synchronize cursor
@@ -329,10 +355,6 @@ public struct PointerPositionSample: Sendable, Equatable {
         referenceHeight = .max
         x = Int16((min(max(normalizedTopLeftX, 0), 1) * extent).rounded())
         y = Int16((min(max(normalizedTopLeftY, 0), 1) * extent).rounded())
-    }
-
-    private static func coordinate(_ value: Double, upperBound: Double) -> Int16 {
-        Int16(min(max(value.rounded(.towardZero), 0), upperBound))
     }
 }
 
@@ -566,7 +588,9 @@ public struct PointerInputPipeline: Sendable {
                                       vertical: Double,
                                       precise: Bool,
                                       phase: PointerGesturePhase = .none,
-                                      momentumPhase: PointerGesturePhase = .none) {
+                                      momentumPhase: PointerGesturePhase = .none,
+                                      wheelCountHorizontal: Double = 0,
+                                      wheelCountVertical: Double = 0) {
         // The touch mapping reinterprets *trackpad* scrolling as native
         // contacts, so it swallows the scroll those two fingers would have
         // produced. A mouse wheel is not a gesture and has no contacts to be
@@ -577,7 +601,9 @@ public struct PointerInputPipeline: Sendable {
         guard configuration.gestureMapping == .scroll || !precise else { return }
         let translated = scrollAccumulator.consume(
             horizontal: horizontal, vertical: vertical, precise: precise,
-            phase: phase, momentumPhase: momentumPhase)
+            phase: phase, momentumPhase: momentumPhase,
+            wheelCountHorizontal: wheelCountHorizontal,
+            wheelCountVertical: wheelCountVertical)
         sendScroll(translated)
     }
 

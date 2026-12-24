@@ -62,9 +62,8 @@ static void countRecovery(const char *format) {
 }
 
 /// Lines only Advanced Profiling keeps: connection bookkeeping that says
-/// nothing when it goes right, and the per-frame loss-recovery chatter,
-/// measured at up to 247 lines in one second. Failures, first packets,
-/// termination reasons and control-stream silence always pass.
+/// nothing when it goes right. Failures, first packets, termination reasons
+/// and control-stream silence always pass.
 static bool isQuiet(const char *format) {
     static const char *const exact[] = {
         "done\n",
@@ -76,6 +75,18 @@ static bool isQuiet(const char *format) {
         "Actual receive buffer size: %d\n",
         "Initial audio resync period: %d milliseconds\n",
     };
+    for (size_t i = 0; i < sizeof(exact) / sizeof(exact[0]); i++) {
+        if (strcmp(format, exact[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// The per-frame loss-recovery lines, up to 247 in one second. Never logged:
+/// most come from the thread that receives packets, which can't afford to
+/// format text while it's behind. The counters carry them instead.
+static bool isRecoveryChatter(const char *format) {
     static const char *const prefixes[] = {
         "Requesting IDR frame on behalf of",
         "IDR frame request sent",
@@ -90,11 +101,6 @@ static bool isQuiet(const char *format) {
         "Leaving speculative RFI mode",
         "Recovered ",
     };
-    for (size_t i = 0; i < sizeof(exact) / sizeof(exact[0]); i++) {
-        if (strcmp(format, exact[i]) == 0) {
-            return true;
-        }
-    }
     for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++) {
         if (hasPrefix(format, prefixes[i])) {
             return true;
@@ -115,6 +121,9 @@ void ServalLogMessage(const char *format, ...) {
         return;
     }
     countRecovery(format);
+    if (isRecoveryChatter(format)) {
+        return;
+    }
 
     const bool verbose = atomic_load_explicit(&gVerbose, memory_order_relaxed);
     if (!verbose) {

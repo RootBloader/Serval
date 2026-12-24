@@ -195,8 +195,11 @@ public final class PointerMotionRouter: Sendable {
         /// sample to the existing main-actor chain.
         case deferToMainActor
         /// The sample pushed outward through an edge the host cursor is pinned
-        /// against. Nothing was sent, and ``takePendingEdgeCrossing()`` now has
-        /// the crossing waiting for the main actor.
+        /// against. ``takePendingEdgeCrossing()`` now has the crossing waiting
+        /// for the main actor, & the outward part of the sample waits with it:
+        /// ``sendWithheldMotion()`` sends it when the handoff is refused,
+        /// ``discardWithheldMotion()`` drops it when the pointer leaves. The
+        /// part along the edge was sent.
         case crossedEdge
     }
 
@@ -212,10 +215,11 @@ public final class PointerMotionRouter: Sendable {
         /// finds an older generation is looking at a handoff that has already
         /// been overtaken.
         public let generation: UInt32
-        /// How far past the edge the sample pushed, in Mac points, kept to
-        /// 1/1024 of a point. Rounding it to whole points would erase a slow
-        /// crossing entirely, and a slow crossing is exactly the deliberate
-        /// one somebody makes when they mean to leave the stream.
+        /// How far past the edge the sample pushed, in the sample's own unit
+        /// (device counts for game motion), kept to 1/1024 of one. Rounding
+        /// it to whole units would erase a slow crossing, & a slow crossing
+        /// is the deliberate one somebody makes when they mean to leave the
+        /// stream.
         public let outwardDistance: Double
 
         public init(edge: CursorSyncEdge, generation: UInt32, outwardDistance: Double) {
@@ -261,16 +265,26 @@ public final class PointerMotionRouter: Sendable {
     private let sink: any PointerEventSink
     private let policyWord: Atomic<UInt64>
     private let crossingWord = Atomic<UInt64>(0)
-    /// The one piece of state the fast path can't hold in an atomic.
+    /// The state the fast path can't hold in an atomic.
+    ///
     /// ``RelativePointerAccumulator`` keeps its sub-pixel remainders private,
     /// so there is no way to seed a fresh copy from a packed word, and writing
     /// the rounding rule out again here is how the router's arithmetic and the
-    /// pipeline's would quietly drift apart. The lock covers the `consume` call
-    /// and nothing else: the sink is called after it's released, so no send
-    /// ever runs with it held. In practice it is uncontended, because the
-    /// ``DeltaSource`` gate means one transport is submitting at a time; it is
-    /// here for the moment a handover leaves both threads briefly alive.
-    private let accumulator = Mutex(RelativePointerAccumulator())
+    /// pipeline's would drift apart. The outward motion a crossing
+    /// holds back sits beside it, because two doubles don't fit one word.
+    ///
+    /// The lock covers the arithmetic & nothing else: the sink is called
+    /// after it's released, so no send ever runs with it held. In practice it
+    /// is uncontended, because the ``DeltaSource`` gate means one transport is
+    /// submitting at a time; it is here for the moment a handover leaves both
+    /// threads briefly alive.
+    private struct Motion: Sendable {
+        var accumulator = RelativePointerAccumulator()
+        var withheldX = 0.0
+        var withheldY = 0.0
+    }
+
+    private let motion = Mutex(Motion())
     private let sentCount = Atomic<Int>(0)
     private let ignoredCount = Atomic<Int>(0)
     private let deferredCount = Atomic<Int>(0)
@@ -346,10 +360,15 @@ public final class PointerMotionRouter: Sendable {
     /// the other way, so a router that borrowed that sign would hand the cursor
     /// off through the ceiling when the user drove it into the floor.
     ///
-    /// The edge check comes before translation on purpose. A sample that leaves
+    /// The edge check comes before translation on purpose. Motion that leaves
     /// the host display is a handoff, not motion, and sending it first would
     /// push the Windows cursor into a boundary it is already clamped at before
     /// the Mac cursor reappears.
+    ///
+    /// Only the outward part of a crossing sample is held back, so a cursor
+    /// sliding along a pinned edge keeps its movement along that edge on a
+    /// delta that also leans outward, while the main actor answers the
+    /// crossing.
     public func submit(deltaX: Double,
                        deltaY: Double,
                        from source: DeltaSource) -> SubmitOutcome {
@@ -360,6 +379,27 @@ public final class PointerMotionRouter: Sendable {
             ignoredCount.wrappingAdd(1, ordering: .relaxed)
             return .ignored
         }
+        return route(deltaX: deltaX, deltaY: deltaY, under: policy)
+    }
+
+    /// Routes a sample whose source lost authority a moment ago but which that
+    /// source still owes the host.
+    ///
+    /// A handover is published at one instant & each source's samples reach
+    /// this router at different delays. A sample that happened before the
+    /// handover belongs to the old source even when it arrives after, because
+    /// the new source's copy of that movement was dropped while it had no
+    /// authority. The main actor decides which samples those are, from their
+    /// own timestamps; this is how it sends them.
+    public func submitCarried(deltaX: Double, deltaY: Double) -> SubmitOutcome {
+        let policy = PolicySnapshot(packed: policyWord.load(ordering: .relaxed))
+        noteTransport(policy.transport)
+        return route(deltaX: deltaX, deltaY: deltaY, under: policy)
+    }
+
+    private func route(deltaX: Double,
+                       deltaY: Double,
+                       under policy: PolicySnapshot) -> SubmitOutcome {
         guard policy.transport == .ordinary else {
             deferredCount.wrappingAdd(1, ordering: .relaxed)
             return .deferToMainActor
@@ -368,6 +408,10 @@ public final class PointerMotionRouter: Sendable {
         let crossing = Self.outwardEdge(deltaX: deltaX,
                                         deltaY: deltaY,
                                         pinnedTo: policy.hostEdges)
+        var inwardX = deltaX
+        var inwardY = deltaY
+        var outwardX = 0.0
+        var outwardY = 0.0
         if crossing.edge != .none {
             // Latest wins. Two crossings before a drain describe the same
             // pinned edge, and the newer sample is the better statement of
@@ -378,17 +422,76 @@ public final class PointerMotionRouter: Sendable {
                                     outwardDistance: crossing.distance).packed,
                 ordering: .relaxed)
             crossingCount.wrappingAdd(1, ordering: .relaxed)
-            return .crossedEdge
+            // Every outward axis is held back, not only the stronger one: out
+            // of a corner both of them push at a clamped boundary.
+            if (policy.hostEdges.contains(.left) && deltaX < 0)
+                || (policy.hostEdges.contains(.right) && deltaX > 0) {
+                outwardX = deltaX
+                inwardX = 0
+            }
+            if (policy.hostEdges.contains(.top) && deltaY < 0)
+                || (policy.hostEdges.contains(.bottom) && deltaY > 0) {
+                outwardY = deltaY
+                inwardY = 0
+            }
         }
 
-        let translated = accumulator.withLock {
-            $0.consume(deltaX: deltaX, deltaY: deltaY, sensitivity: policy.sensitivity)
+        let translated = motion.withLock { motion in
+            motion.withheldX += outwardX
+            motion.withheldY += outwardY
+            return motion.accumulator.consume(deltaX: inwardX,
+                                              deltaY: inwardY,
+                                              sensitivity: policy.sensitivity)
         }
         if translated.x != 0 || translated.y != 0 {
             sink.sendRelativeMotion(translated)
         }
+        if crossing.edge != .none {
+            return .crossedEdge
+        }
         sentCount.wrappingAdd(1, ordering: .relaxed)
         return .sent
+    }
+
+    /// Sends the outward motion crossings have held back, for a handoff the
+    /// main actor refused. True when there was any.
+    ///
+    /// A refused edge has nothing beside it, so the pointer stays in the
+    /// stream & the push against that edge is ordinary motion after all: a
+    /// game reading raw input turns the camera with it whether or not the
+    /// Windows cursor can move. Summed across every delta that crossed since
+    /// the last drain, so the deltas a second source raised while the main
+    /// actor was busy aren't lost either.
+    @discardableResult
+    public func sendWithheldMotion() -> Bool {
+        let policy = PolicySnapshot(packed: policyWord.load(ordering: .relaxed))
+        let translated = motion.withLock { motion -> RelativePointerDelta? in
+            let deltaX = motion.withheldX
+            let deltaY = motion.withheldY
+            motion.withheldX = 0
+            motion.withheldY = 0
+            // Held back as ordinary relative motion, & only that transport
+            // can take it.
+            guard policy.transport == .ordinary,
+                  deltaX != 0 || deltaY != 0 else { return nil }
+            return motion.accumulator.consume(deltaX: deltaX,
+                                              deltaY: deltaY,
+                                              sensitivity: policy.sensitivity)
+        }
+        guard let translated else { return false }
+        if translated.x != 0 || translated.y != 0 {
+            sink.sendRelativeMotion(translated)
+        }
+        return true
+    }
+
+    /// Drops the outward motion crossings have held back, for a handoff that
+    /// went through: that motion is what carried the pointer out.
+    public func discardWithheldMotion() {
+        motion.withLock { motion in
+            motion.withheldX = 0
+            motion.withheldY = 0
+        }
     }
 
     /// Takes the pending crossing and empties the slot in one exchange, so two

@@ -62,6 +62,17 @@ public final class StreamSession: Sendable {
         try await bridge.start(target: target, settings: settings, remoteInputKey: remoteInputKey)
     }
 
+    /// Plays a saved clip on a loop in place of a connection, until ``stop()``.
+    public func replay(_ clip: StreamClip) async throws {
+        try await bridge.replay(clip)
+    }
+
+    /// Saves the next `seconds` of this stream's encoded video. Asks the host
+    /// for a keyframe, which is where a clip has to start.
+    public func recordClip(seconds: Int, bitrateKbps: Int) async throws -> StreamClip {
+        try await bridge.recordClip(seconds: seconds, bitrateKbps: bitrateKbps)
+    }
+
     /// Tears the connection down and returns once the core's threads are
     /// joined. Safe to call at any point, including during a connect, and safe
     /// to call twice.

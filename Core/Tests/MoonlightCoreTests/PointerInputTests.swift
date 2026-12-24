@@ -53,25 +53,60 @@ import Testing
 }
 
 @Suite struct AbsolutePointerTests {
-    @Test func AppKitOriginBecomesTopLeftOrigin() {
+    /// The position goes out on the 32,767-unit plane the host maps onto its
+    /// desktop, with AppKit's bottom-left origin turned into the protocol's
+    /// top-left one.
+    @Test func AppKitOriginBecomesTopLeftOriginOnTheScaledPlane() {
         let sample = PointerPositionSample(
             appKitX: 20, appKitY: 75,
             referenceWidth: 200, referenceHeight: 100)
         #expect(sample == PointerPositionSample(
-            appKitX: 20, appKitY: 75,
-            referenceWidth: 200, referenceHeight: 100))
-        #expect(sample?.x == 20)
-        #expect(sample?.y == 25)
-        #expect(sample?.referenceWidth == 200)
-        #expect(sample?.referenceHeight == 100)
+            normalizedTopLeftX: 0.1, normalizedTopLeftY: 0.25))
+        // A tenth of the way across & a quarter of the way down.
+        #expect(sample?.x == 3_277)
+        #expect(sample?.y == 8_192)
+        #expect(sample?.referenceWidth == .max)
+        #expect(sample?.referenceHeight == .max)
+    }
+
+    /// Whole points against a plane the size of the viewport would move a
+    /// 3440-pixel host cursor 2.3 pixels a step from a 1470-point viewport,
+    /// & drop the half points a Retina display reports.
+    @Test func subPointPositionsReachTheHost() throws {
+        func hostPixel(_ appKitX: Double) throws -> Double {
+            let sample = try #require(PointerPositionSample(
+                appKitX: appKitX, appKitY: 478,
+                referenceWidth: 1_470, referenceHeight: 956))
+            return Double(sample.x) / Double(sample.referenceWidth) * 3_440
+        }
+        // Half a point is 1.17 host pixels, & it arrives as that.
+        let step = try hostPixel(700.5) - hostPixel(700)
+        #expect(abs(step - 3_440.0 / 1_470 / 2) < 0.11)
+        // No position lands more than 0.053 of a host pixel from where it was
+        // pointed, half the plane's own step of 3440 / 32767.
+        for appKitX in stride(from: 0.0, through: 1_470, by: 0.25) {
+            let exact = appKitX / 1_470 * 3_440
+            #expect(abs(try hostPixel(appKitX) - exact) <= 3_440.0 / 32_767 / 2 + 1e-9)
+        }
+        // Every half point is its own position. Truncated, 700 & 700.5
+        // would be the same one.
+        #expect(PointerPositionSample(appKitX: 700, appKitY: 478,
+                                      referenceWidth: 1_470, referenceHeight: 956)
+            != PointerPositionSample(appKitX: 700.5, appKitY: 478,
+                                     referenceWidth: 1_470, referenceHeight: 956))
     }
 
     @Test func coordinatesAreBoundedByTheReferencePlane() {
         let sample = PointerPositionSample(
             appKitX: 500, appKitY: -20,
             referenceWidth: 200, referenceHeight: 100)
-        #expect(sample?.x == 200)
-        #expect(sample?.y == 100)
+        #expect(sample?.x == .max)
+        #expect(sample?.y == .max)
+        let origin = PointerPositionSample(
+            appKitX: -5, appKitY: 300,
+            referenceWidth: 200, referenceHeight: 100)
+        #expect(origin?.x == 0)
+        #expect(origin?.y == 0)
     }
 
     @Test func invalidReferenceSizesAreRejected() {
@@ -80,10 +115,18 @@ import Testing
             referenceWidth: 0, referenceHeight: 100) == nil)
         #expect(PointerPositionSample(
             appKitX: 0, appKitY: 0,
-            referenceWidth: 100, referenceHeight: 32_768) == nil)
+            referenceWidth: 100, referenceHeight: -1) == nil)
         #expect(PointerPositionSample(
             appKitX: 0, appKitY: 0,
             referenceWidth: .nan, referenceHeight: 100) == nil)
+        #expect(PointerPositionSample(
+            appKitX: .infinity, appKitY: 0,
+            referenceWidth: 100, referenceHeight: 100) == nil)
+        // The viewport's size doesn't go on the wire, so one taller than
+        // the protocol's 16-bit plane is only a larger divisor.
+        #expect(PointerPositionSample(
+            appKitX: 50, appKitY: 16_384,
+            referenceWidth: 100, referenceHeight: 32_768)?.y == 16_384)
     }
 
     @Test func absolutePipelineSendsTheValidatedSample() {
@@ -190,10 +233,10 @@ import Testing
 
 @Suite struct ScrollAccumulatorTests {
     /// macOS scroll acceleration reports a slow notch as a fraction of a line
-    /// and a fast one as several, so a wheel event's magnitude is the
-    /// acceleration curve's, not the hand's. One event, one click per moved
-    /// axis, whole-click calls.
-    @Test func aWheelEventSendsOneClickPerMovedAxis() {
+    /// & a fast one as several, so a wheel event's line delta is the
+    /// acceleration curve's, not the hand's. An event that carries no raw
+    /// count is one click per moved axis, whole-click calls.
+    @Test func aWheelEventWithNoRawCountSendsOneClickPerMovedAxis() {
         let sink = RecordingPointerEventSink()
         var pipeline = PointerInputPipeline(sink: sink)
         pipeline.handleScroll(horizontal: -2, vertical: 3, precise: false)
@@ -201,6 +244,71 @@ import Testing
             .verticalScroll(1),
             .horizontalScroll(-1)
         ])
+    }
+
+    /// A wheel that turned three notches inside one device report says so in
+    /// the event's raw delta, which acceleration doesn't scale. One click
+    /// for it would drop two notches of every such report.
+    @Test func aWheelEventSendsTheNotchesItCarries() {
+        let sink = RecordingPointerEventSink()
+        var pipeline = PointerInputPipeline(sink: sink)
+        // Accelerated to nine lines down & four across; three notches & two.
+        pipeline.handleScroll(horizontal: -4, vertical: 9, precise: false,
+                              wheelCountHorizontal: 2, wheelCountVertical: 3)
+        #expect(sink.events == [
+            .verticalScroll(3),
+            .horizontalScroll(-2)
+        ])
+    }
+
+    /// The direction is the delta's, which has the natural scrolling setting
+    /// applied. The raw count's own sign is the device's.
+    @Test func theNotchCountTakesItsDirectionFromTheDelta() {
+        var accumulator = ScrollAccumulator()
+        #expect(accumulator.consume(
+            horizontal: 0, vertical: -6, precise: false, wheelCountVertical: 2
+        ) == ScrollTranslation(vertical: -2, horizontal: 0, precise: false))
+        #expect(accumulator.consume(
+            horizontal: 0, vertical: 6, precise: false, wheelCountVertical: -2
+        ) == ScrollTranslation(vertical: 2, horizontal: 0, precise: false))
+        // An axis that didn't scroll sends nothing, whatever its raw count.
+        #expect(accumulator.consume(
+            horizontal: 0, vertical: 3, precise: false,
+            wheelCountHorizontal: 4, wheelCountVertical: 1
+        ) == ScrollTranslation(vertical: 1, horizontal: 0, precise: false))
+    }
+
+    /// One slow notch arrives as a tenth of a line with a raw count of one,
+    /// & is one click. A raw count is also never worth more clicks than the
+    /// lines macOS scrolled for the event, so a device whose raw unit is
+    /// finer than a notch can't multiply its scrolling.
+    @Test func theNotchCountStaysBetweenOneClickAndTheLinesScrolled() {
+        var accumulator = ScrollAccumulator()
+        #expect(accumulator.consume(
+            horizontal: 0, vertical: 0.1, precise: false, wheelCountVertical: 1
+        ) == ScrollTranslation(vertical: 1, horizontal: 0, precise: false))
+        #expect(accumulator.consume(
+            horizontal: 0, vertical: 0.1, precise: false, wheelCountVertical: 0.25
+        ) == ScrollTranslation(vertical: 1, horizontal: 0, precise: false))
+        #expect(accumulator.consume(
+            horizontal: 0, vertical: 2, precise: false, wheelCountVertical: 120
+        ) == ScrollTranslation(vertical: 2, horizontal: 0, precise: false))
+        #expect(accumulator.consume(
+            horizontal: 0, vertical: -5_000, precise: false, wheelCountVertical: 900
+        ) == ScrollTranslation(vertical: -127, horizontal: 0, precise: false))
+        #expect(accumulator.consume(
+            horizontal: 0, vertical: 3, precise: false, wheelCountVertical: .nan
+        ) == ScrollTranslation(vertical: 1, horizontal: 0, precise: false))
+    }
+
+    /// A trackpad's deltas are already the distance. A raw count beside them
+    /// changes nothing.
+    @Test func preciseInputIgnoresTheWheelCount() {
+        var accumulator = ScrollAccumulator()
+        #expect(accumulator.consume(
+            horizontal: -1.5, vertical: 2.25, precise: true,
+            wheelCountHorizontal: 7, wheelCountVertical: 7
+        ) == ScrollTranslation(vertical: 27, horizontal: -18, precise: true))
     }
 
     @Test func verticalAndHorizontalPreciseInputUseHighResolutionCalls() {

@@ -118,6 +118,11 @@ final class SessionBridge: Sendable {
     private let sink = Mutex<AsyncStream<SessionEvent>.Continuation?>(nil)
     private let state = Mutex(State())
     private let queue = DispatchQueue(label: "com.rootbloader.serval.stream-session")
+    private let recorder = StreamClipRecorder()
+    /// The clip playing in place of a connection, if one is.
+    private let player = Mutex<StreamClipPlayer?>(nil)
+    /// What the core last set the renderer up for.
+    private let negotiated = Mutex<(format: VideoFormat, width: Int, height: Int, refreshRate: Int)?>(nil)
 
     init(video: any VideoRenderer,
          audio: any AudioRenderer,
@@ -237,6 +242,70 @@ final class SessionBridge: Sendable {
                                        code: failure.code)
     }
 
+    /// Plays `clip` through the renderer in place of a connection, until
+    /// ``stop()``. Nothing is sent anywhere & there's no audio.
+    func replay(_ clip: StreamClip) async throws {
+        // A teardown still on the queue holds the phase, as in ``start``.
+        await withCheckedContinuation { (resume: CheckedContinuation<Void, Never>) in
+            queue.async { resume.resume() }
+        }
+        try state.withLock { state in
+            guard state.phase == .idle else { throw SessionError.alreadyRunning }
+            state.phase = .starting
+            state.terminationReported = false
+        }
+        let result = await withCheckedContinuation { resume in
+            queue.async { [self] in
+                resume.resume(returning: Result { try startReplay(clip) })
+            }
+        }
+        try result.get()
+    }
+
+    /// Runs on the serial queue, so a stop that lands meanwhile tears it down
+    /// afterwards.
+    private func startReplay(_ clip: StreamClip) throws {
+        // Published for the same reason a connection is: one at a time.
+        guard ActiveSession.adopt(self) else {
+            state.withLock { $0.phase = .idle }
+            throw SessionError.alreadyRunning
+        }
+        HDRMetadata.replayed.withLock { $0 = clip.header.hdrMetadata }
+        guard video.setup(format: clip.format, width: clip.width, height: clip.height,
+                          refreshRate: clip.framesPerSecond) else {
+            HDRMetadata.replayed.withLock { $0 = nil }
+            ActiveSession.resign(self)
+            state.withLock { $0.phase = .idle }
+            throw StreamClip.ClipError.notPlayable
+        }
+        video.start()
+        let player = StreamClipPlayer(clip: clip) { [video] in video.submit(units: $0, timing: $1) }
+        self.player.withLock { $0 = player }
+        state.withLock { state in
+            if state.phase == .starting { state.phase = .running }
+        }
+        emit(.connected)
+        player.start()
+    }
+
+    /// Saves the next `seconds` of the running stream's frames.
+    func recordClip(seconds: Int, bitrateKbps: Int) async throws -> StreamClip {
+        guard state.withLock({ $0.phase == .running }), player.withLock({ $0 == nil }),
+              let negotiated = negotiated.withLock({ $0 }) else {
+            throw StreamClip.ClipError.nothingRecorded
+        }
+        let captured = try await recorder.capture(
+            seconds: seconds, bitrateKbps: bitrateKbps,
+            framesPerSecond: negotiated.refreshRate) { LiRequestIdrFrame() }
+        return try StreamClip(
+            header: .init(format: negotiated.format.rawValue,
+                          width: negotiated.width, height: negotiated.height,
+                          refreshRate: negotiated.refreshRate,
+                          hdrMetadata: HDRMetadata.current(),
+                          frames: captured.frames),
+            payload: captured.payload)
+    }
+
     func stop() async {
         let queue = self.queue
         guard claimTeardown() else {
@@ -294,7 +363,7 @@ final class SessionBridge: Sendable {
             state.phase = .stopping
             return true
         }
-        if claimed {
+        if claimed, player.withLock({ $0 == nil }) {
             LiInterruptConnection()
         }
         return claimed
@@ -303,12 +372,25 @@ final class SessionBridge: Sendable {
     /// Runs only on the serial queue, which is what keeps `LiStopConnection`
     /// from overlapping a `LiStartConnection`.
     private func tearDown() {
-        // Quiesce input before the C core starts dismantling its input stream.
-        // stop() waits for an in-flight manager event, then detaches every
-        // GameController handler. Core feedback that races teardown observes
-        // an empty slot map and is a no-op.
-        controllerInput.stop()
-        LiStopConnection()
+        let player = self.player.withLock { player in
+            defer { player = nil }
+            return player
+        }
+        if let player {
+            // A clip has no connection to stop, only its thread & the
+            // renderer the core would otherwise have torn down.
+            player.stop()
+            video.stop()
+            video.cleanup()
+            HDRMetadata.replayed.withLock { $0 = nil }
+        } else {
+            // Quiesce input before the C core starts dismantling its input
+            // stream. stop() waits for an in-flight manager event, then
+            // detaches every GameController handler. Core feedback that races
+            // teardown observes an empty slot map and is a no-op.
+            controllerInput.stop()
+            LiStopConnection()
+        }
         // Unpublish only after the core has joined its threads, so a callback
         // in flight during teardown still finds a live object.
         ActiveSession.resign(self)
@@ -432,6 +514,9 @@ final class SessionBridge: Sendable {
                                    width: Int(width),
                                    height: Int(height),
                                    refreshRate: Int(refreshRate))
+        self.negotiated.withLock {
+            $0 = (negotiated, Int(width), Int(height), Int(refreshRate))
+        }
         return accepted ? 0 : -1
     }
 
@@ -464,7 +549,7 @@ final class SessionBridge: Sendable {
         // frame interval to alternating 16 and 17 ms. Limelight.h says outright
         // to use rtpTimestamp at 90 kHz for exactly this, three lines above the
         // field.
-        let accepted = video.submit(units: buffers, timing: VideoFrameTiming(
+        let timing = VideoFrameTiming(
             frameNumber: Int(decodeUnit.frameNumber),
             receiveTimeUs: decodeUnit.receiveTimeUs,
             enqueueTimeUs: decodeUnit.enqueueTimeUs,
@@ -474,7 +559,10 @@ final class SessionBridge: Sendable {
             // The host's per-frame colour signalling, carried through to the
             // renderer so it can tag the decoded buffer and drive HDR.
             hdrActive: decodeUnit.hdrActive,
-            colorSpaceCode: decodeUnit.colorspace))
+            colorSpaceCode: decodeUnit.colorspace)
+        let accepted = video.submit(units: buffers, timing: timing)
+        recorder.record(units: buffers, timing: timing,
+                        isKeyframe: decodeUnit.frameType == FRAME_TYPE_IDR, accepted: accepted)
         return accepted ? DR_OK : DR_NEED_IDR
     }
 
@@ -852,9 +940,9 @@ public enum ServalCoreLog {
         ServalLog.event(.coreAttached, "core log attached")
     }
 
-    /// Advanced Profiling keeps every core line; otherwise stage bookkeeping,
-    /// port lines and per-frame loss recovery are dropped in C before they
-    /// are formatted, and ``recoveryCounters`` stands in for the last group.
+    /// Advanced Profiling keeps stage bookkeeping and port lines; otherwise
+    /// they're dropped in C before they are formatted. Per-frame loss recovery
+    /// is never logged: ``recoveryCounters`` stands in for it.
     public static func setVerbose(_ verbose: Bool) {
         ServalLogSetVerbose(verbose)
     }

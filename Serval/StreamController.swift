@@ -50,7 +50,7 @@ struct StreamStatistics: Equatable {
     var worstClientMilliseconds = 0.0
     /// Advanced Profiling only. Core Video's callback cadence and predicted
     /// target, plus how long paced frames waited and whether enqueue missed
-    /// that target. Zero while profiling or V-Sync is off.
+    /// that target. Zero while profiling is off.
     var cvDisplayLinkCallbacks = 0
     var cvDisplayPeriodMilliseconds = 0.0
     var cvCallbackLeadMilliseconds = 0.0
@@ -153,19 +153,6 @@ struct StreamStatistics: Equatable {
     /// carries — see `countStaleMotionStraggler`, which forwards them
     /// unmodified and keeps this purely as a bout detector.
     var staleMotionDropped = 0
-    /// The signed sum of every `NSEvent` mouse `deltaY` this second, and the
-    /// same for every GameController mouse delta as `PointerMotionRouter`
-    /// received it. Advanced Profiling only; zero otherwise.
-    ///
-    /// They are here to answer one question. `NSEvent.deltaY` is positive
-    /// downward and Serval's whole relative path is built on that;
-    /// `GCMouseInput`'s convention is not documented, so Serval's Y inversion
-    /// was checked against the AppKit path over 49 seconds of motion. Both paths
-    /// run on the same physical hand because the `NSEvent` monitor never stops;
-    /// over a second of real motion these two sums agreeing in sign confirms the
-    /// inversion and disagreeing says it is backwards.
-    var appKitDeltaYSum = 0.0
-    var gameControllerDeltaYSum = 0.0
     /// Which source the router was acting on at the sampling instant: `g`
     /// GameController, `a` AppKit.
     ///
@@ -200,18 +187,6 @@ struct StreamStatistics: Equatable {
     /// can go. 1.0 is a display running SDR, where HDR frames get tone-mapped
     /// down before they reach the glass.
     var edrHeadroom = 1.0
-    /// The same headroom, watched at 60 Hz rather than sampled once: its
-    /// range inside this second, and how many times it moved. A spread here
-    /// with a steady ``edrHeadroom`` is the display changing faster than the
-    /// tape could previously see. Advanced Profiling only.
-    var edrHeadroomMin = 1.0
-    var edrHeadroomMax = 1.0
-    var edrHeadroomChanges = 0
-    /// Times the display layer's own dynamic range was seen to change, and
-    /// times it was seen disagreeing with what this client last asked it for.
-    /// A disagreement means something outside Serval moved it.
-    var layerRangeChanges = 0
-    var layerRangeDisagreements = 0
     /// The second's colour-path transitions, straight from the renderer.
     var color = ColorSample()
 }
@@ -491,13 +466,14 @@ final class StreamController {
     /// Warns when macOS is reporting mouse movement slower than this stream's
     /// display could carry it.
     ///
-    /// macOS aligns mouse event delivery to the **main** display's refresh, not
-    /// to the display the window is on, and offers no way out:
-    /// `NSEvent.isMouseCoalescingEnabled = false` is already set and keeps every
-    /// event, but it does not change when they are handed over. Dragging a
-    /// stream onto a 240 Hz panel while the menu bar sits on a 60 Hz one
-    /// therefore costs motion smoothness with nothing on screen to explain it,
-    /// which is the whole reason this says so out loud.
+    /// AppKit's display-synced event loop hands mouse events over once per
+    /// refresh of the **main** display, not of the display the window is on.
+    /// `NSEvent.isMouseCoalescingEnabled = false` keeps every event & doesn't
+    /// change when they're handed over. A stream on a 240 Hz panel while the
+    /// menu bar sits on a 60 Hz one then gets motion 16.7 ms apart, with
+    /// nothing else on screen to explain it. `UnsyncedEvents` takes the event
+    /// loop off the refresh, so this only warns in a launch with
+    /// `input.unsyncedEvents` set to false.
     ///
     /// Only when the two rates actually differ. A 60 Hz stream display beside a
     /// 60 Hz main display is capped at a rate it could not have beaten anyway,
@@ -514,7 +490,8 @@ final class StreamController {
     private var lastMouseGatingState: MouseGatingState?
 
     private func checkMouseInputGating() {
-        guard let streamDisplay = input.window?.screen?.displayID else { return }
+        guard !UnsyncedEvents.isRegistered,
+              let streamDisplay = input.window?.screen?.displayID else { return }
         let mainDisplay = CGMainDisplayID()
         guard streamDisplay != mainDisplay,
               let streamHz = CGDisplayCopyDisplayMode(streamDisplay)?.refreshRate,
@@ -656,15 +633,16 @@ final class StreamController {
     /// Builds the settings again for a later attempt, keeping the address the
     /// first one settled. See ``begin()``.
     private let replan: ((LaunchPlan, StreamPreferences.StreamDisplay) -> LaunchPlan)?
+    /// The saved clip this plays in place of a host's stream. Nothing is sent
+    /// to a host while there is one.
+    private let clip: StreamClip?
+    var isPlayingClip: Bool { clip != nil }
     /// Whether ``begin()`` has run before. The first attempt uses the display
     /// read when Connect was pressed; every later one reads it again.
     private var hasBegun = false
 
     private var eventTask: Task<Void, Never>?
     private var statisticsTask: Task<Void, Never>?
-    /// Watches the display's EDR headroom and the layer's own dynamic range at
-    /// 60 Hz, which the 1 Hz sample cannot resolve. Advanced Profiling only.
-    private let displayColorProbe = DisplayColorProbe()
     /// The headroom of the screen the stream is on, and which screen that was.
     private var settledHeadroom = (display: CGDirectDisplayID(0), value: SettledHeadroom())
     private var activity: NSObjectProtocol?
@@ -816,9 +794,11 @@ final class StreamController {
     ///     built from what was last known, and replaced before anything is sent.
     ///   - preparation: settles the real plan on the first attempt.
     ///   - replan: rebuilds the settings before each attempt after the first.
+    ///   - clip: a saved clip to play instead of connecting to `host`.
     init(host: HostRecord, plan: LaunchPlan,
          preparation: ((StreamPreferences.StreamDisplay) async -> LaunchPlan?)? = nil,
          replan: ((LaunchPlan, StreamPreferences.StreamDisplay) -> LaunchPlan)? = nil,
+         clip: StreamClip? = nil,
          startInFullscreen: Bool? = nil,
          inputPreferences: InputPreferences = .shared) {
         self.host = host
@@ -831,13 +811,11 @@ final class StreamController {
         self.display = plan.display
         self.preparation = preparation
         self.replan = replan
+        self.clip = clip
         self.startInFullscreen = startInFullscreen
         self.inputPreferences = inputPreferences
         self.isCursorHandoffEnabled = inputPreferences.caracalCursor
-        // A preference rather than anything the host decides, so the
-        // provisional plan's value is the final one.
-        self.video = VideoToolboxRenderer(vSyncEnabled: plan.settings.vSyncEnabled,
-                                          exactHDR: StreamPreferences.shared.caracalColor)
+        self.video = VideoToolboxRenderer()
         self.session = StreamSession(video: video, audio: audio)
         // Resolved once, for this host, rather than looked up per keystroke.
         // Changing a binding mid-stream is not a case worth carrying: Settings
@@ -894,7 +872,7 @@ final class StreamController {
     private func makeClientServices() {
         clipboard = nil
         crateEngine = nil
-        if inputPreferences.caracalClipboard {
+        if inputPreferences.caracalClipboard, clip == nil {
             // One engine, shared: the coordinator uses it for uploads, and the
             // Crate drive uses it to serve a paste.
             //
@@ -977,6 +955,11 @@ final class StreamController {
         // display's shape.
         let attemptDisplay = hasBegun ? StreamPreferences.shared.streamDisplay() : display
         hasBegun = true
+
+        if let clip {
+            await play(clip)
+            return
+        }
 
         // The first attempt finds out which address answers with the connecting
         // screen already up. See `preparation`. Kept after a miss, so Reconnect
@@ -1098,6 +1081,36 @@ final class StreamController {
         await start(resuming: false, key: .random())
     }
 
+    private func play(_ clip: StreamClip) async {
+        guard !userRequestedEnd else { return }
+        openSessionLog(resuming: false, keyRecoveredFromDisk: false)
+        phase = .connecting("Starting Clip")
+        observeEvents()
+        do {
+            try await session.replay(clip)
+        } catch {
+            let message = error.localizedDescription
+            ServalLog.failure(.startFailed, "Could not play the clip: \(message)")
+            finish(with: StreamEnding(title: "Could not play the clip",
+                                      message: message,
+                                      canReconnect: true,
+                                      isFailure: true,
+                                      code: DiagnosticCode.startFailed.rawValue),
+                   keepingSession: true)
+        }
+    }
+
+    /// Saves the next few seconds of this stream over the last saved clip.
+    func recordClip(seconds: Int) async throws -> StreamClip {
+        guard phase.isStreaming, clip == nil else { throw ServalIntentError.noActiveStream }
+        let recorded = try await session.recordClip(seconds: seconds,
+                                                    bitrateKbps: settings.bitrateKbps)
+        try await Task.detached(priority: .utility) {
+            try recorded.write(to: StreamClip.defaultURL)
+        }.value
+        return recorded
+    }
+
     private static func milliseconds(since start: ContinuousClock.Instant) -> Int {
         let elapsed = start.duration(to: .now)
         return Int(elapsed.components.seconds * 1000
@@ -1120,11 +1133,18 @@ final class StreamController {
             // the other half of the soft-picture defect, invisible from here.
             // The cost is the host's desktop resizing for the length of the
             // session, which is the accepted trade.
+            //
+            // The white level is read here, once per launch or resume. The
+            // host holds it until the stream ends, so a built-in panel's
+            // brightness change during the stream isn't sent.
             let whiteLevel = StreamPreferences.shared.caracalColorWhiteLevel(
-                requestsHDR: settings.requestsHDR)
+                requestsHDR: settings.requestsHDR, screen: targetScreen)
+            if let whiteLevel {
+                ServalLog.event(.hdrWhite, whiteLevel.logLine)
+            }
             let request = LaunchRequest(settings: settings, remoteInputKey: key,
                                         optimizeGameSettings: true,
-                                        sdrWhiteLevelNits: whiteLevel,
+                                        sdrWhiteLevelNits: whiteLevel?.nits,
                                         hdrPeakNits: whiteLevel == nil ? nil : await displayPeakNits())
             // Never the query itself: it carries the RTSP key.
             requestStarted = .now
@@ -1250,7 +1270,7 @@ final class StreamController {
         // still has a log to flush and a core to shut down.
         return Task { [self] in
             await settle()
-            if stopHostSession {
+            if stopHostSession, clip == nil {
                 // A deliberate end finishes the session even if the cancel
                 // below never lands on the host: the next launch must start
                 // fresh, not rejoin a session the user chose to close. This
@@ -1374,7 +1394,7 @@ final class StreamController {
             holdDisplayAwake()
             watchForSleep()
             startSamplingStatistics()
-            checkStreamRoute()
+            if clip == nil { checkStreamRoute() }
         case .cursorSync(let packet):
             input.receiveCursorSyncPacket(packet)
         case .interrupted:
@@ -2076,12 +2096,22 @@ final class StreamController {
         // The provider is refreshed every time, cheaply, so a window swap
         // cannot leave a stale reference behind.
         input.windowProvider = provider
-        input.cursorCaptureViewportProvider = { [weak window] in
-            guard let window, let content = window.contentView else { return nil }
+        input.cursorCaptureViewportProvider = { [weak self, weak window] in
+            guard let self, let window, let content = window.contentView else {
+                return nil
+            }
             // The layer surface ignores the safe area and draws behind the
             // transparent title bar. `contentLayoutRect` cuts that strip off,
             // shrinking and shifting every normalized Y coordinate.
-            return window.convertToScreen(content.convert(content.bounds, to: nil))
+            let surface = content.convert(content.bounds, to: nil)
+            // The picture, not the surface: a stream of another shape than
+            // the surface is letterboxed inside it, & the host's desktop ends
+            // where the picture does. Fitted on every call from the live
+            // window & `streamSize`, the size the video layer's gravity uses,
+            // so a resize, a fullscreen change, another display or the next
+            // session's picture size needs no notification.
+            return window.convertToScreen(
+                StreamPictureFit.rect(for: self.streamSize, in: surface))
         }
         // The same strip the viewport deliberately keeps: the picture runs
         // behind a transparent title bar, so the top of the video and the
@@ -2509,6 +2539,17 @@ final class StreamController {
                     ServalLog.event(.sessionEnd,
                                   "The stream stopped when this Mac slept; the desktop session may still be active on \(self.host.name)")
                     self.phase = .ended(ending)
+                    // `teardown()` suspends in `settle()` with the phase still
+                    // `.streaming`. The release in `relinquishUI()` flips
+                    // `isPointerCaptured`, that re-renders the window
+                    // configurator, & its `attach` passes the ended check &
+                    // arms guarding again. A click, or the window becoming key
+                    // on wake, would then take the pointer for a session that
+                    // has ended & leave the ended card under a hidden cursor.
+                    // With the phase ended `attach` refuses, so this release
+                    // is the last. It does nothing when nothing was re-armed.
+                    self.input.endGuarding()
+                    self.endBackgroundCaptureActivity()
                 }
             }
         }
@@ -2575,12 +2616,8 @@ final class StreamController {
         lossEpisode = nil
         let profiling = StreamPreferences.shared.advancedProfiling
         input.cursorSync.detailedDiagnostics = profiling
-        // The `nsDY`/`gcDY` sign check on the tape. Off otherwise, so the
-        // GameController handler is not adding to an atomic a thousand times a
-        // second for a number nobody is going to read.
-        input.recordsDeltaSignSums = profiling
-        // The only measurement of the path that actually carries motion. Same
-        // bar as the sign sums: off, each handler pays one relaxed load.
+        // The only measurement of the path that carries motion.
+        // Off, each handler pays one relaxed load.
         input.recordsMotionTiming = profiling
         // Checked once the window has a screen. `setPresentationDisplay` covers
         // every later move between displays, but a stream that starts on the
@@ -2597,15 +2634,6 @@ final class StreamController {
         // non-profiling stream still reports how many frames resolved PQ
         // against SDR.
         video.setAdvancedProfilingEnabled(profiling)
-        if profiling {
-            displayColorProbe.start(
-                headroom: { [weak self] in
-                    Double((self?.input.window?.screen ?? NSScreen.main)?
-                        .maximumExtendedDynamicRangeColorComponentValue ?? 1)
-                },
-                layerIsHigh: { [weak self] in self?.video.layerIsExtendedRange ?? false },
-                layerExpected: { [weak self] in self?.video.layerExpectedExtendedRange ?? false })
-        }
         // A reconnect is a new stream: its warnings start from a clean slate,
         // with the startup suppression and debounce counting from zero again.
         perfSampleCount = 0
@@ -2720,9 +2748,8 @@ final class StreamController {
         let video = self.video.statistics
         // Each sample describes the last second, not the whole session.
         self.video.beginStatisticsWindow()
-        // Both taken here and nowhere else, so their windows line up with the
-        // rest of the sample rather than fragmenting.
-        let probe = displayColorProbe.take()
+        // Taken here & nowhere else, so its window lines up with the rest of
+        // the sample.
         let colorSample = self.video.takeColorSample()
         logColorEvents(colorSample)
         trackLossEpisode()
@@ -2758,10 +2785,6 @@ final class StreamController {
         // Taken, not read: each sample describes its own second, the same way
         // the video window is reopened above.
         let input = self.input.takeInputAge()
-        // Taken every second whether or not profiling is on, so a window is
-        // never left to accumulate across two of them. With profiling off both
-        // are zero, because nothing was ever added.
-        let deltaSigns = self.input.takeDeltaSignSums()
         if StreamPreferences.shared.advancedProfiling {
             for trace in self.input.cursorSync.takeDetailedTrace() {
                 diagnostics?.logStreamEvent("[\(DiagnosticCode.cursorTrace.rawValue)] " + trace)
@@ -2819,8 +2842,6 @@ final class StreamController {
             worstEventDeltaMagnitude: input.worstDeltaMagnitude,
             deltaMagnitudeTotal: input.deltaTotal,
             staleMotionDropped: self.input.takeStaleMotionDropped(),
-            appKitDeltaYSum: deltaSigns.appKit,
-            gameControllerDeltaYSum: deltaSigns.gameController,
             motionSource: self.input.authoritativeMotionSource == .gameController ? "g" : "a",
             motionTiming: self.input.takeMotionTiming(),
             controlSendStalls: CoreLogDiagnostics.counters.controlSendStalls,
@@ -2833,22 +2854,34 @@ final class StreamController {
             // HDR toggle or brightness changes mid-session.
             edrHeadroom: Double((self.input.window?.screen ?? NSScreen.main)?
                 .maximumExtendedDynamicRangeColorComponentValue ?? 1),
-            edrHeadroomMin: probe.minHeadroom,
-            edrHeadroomMax: probe.maxHeadroom,
-            edrHeadroomChanges: probe.headroomChanges,
-            layerRangeChanges: probe.layerChanges,
-            layerRangeDisagreements: probe.layerDisagreements,
             color: colorSample)
         diagnostics?.record(statistics)
         rememberHeadroom()
         evaluatePerformanceWarning()
     }
 
-    /// The brightest level the display can show right now, or nil when it
-    /// can't be told. Takes 150 to 400 ms.
+    /// The brightest level the display's panel reaches, or nil when it can't be
+    /// told.
+    ///
+    /// The panel's own figure from the I/O Registry comes first: it stays put
+    /// when the brightness setting moves, & reading it takes under a
+    /// millisecond. Without one, the peak is the headroom at the current
+    /// brightness times 203, which takes 150 to 400 ms to read.
     private func displayPeakNits() async -> Int? {
         let screen = targetScreen
         let showsHDR = StreamPreferences.shared.resolveDisplayHDRCapability(screen)
+        // A display that's in SDR skips this: its panel's HDR peak isn't on
+        // offer until HDR is back on.
+        if showsHDR, let screen, let peak = DisplayPeak.read(
+            display: screen.displayID,
+            potentialHeadroom: Double(screen.maximumPotentialExtendedDynamicRangeColorComponentValue)) {
+            let source = switch peak.source {
+            case .monitorReport: "the monitor's own report"
+            case .builtInCalibration: "the built-in backlight's calibration"
+            }
+            ServalLog.event(.hdrPeak, "display peak \(peak.nits) nits from \(source), asking the host to report it")
+            return peak.nits
+        }
         // Nothing above SDR white fits on a display that's in SDR, whatever it
         // reached the last time it was in HDR.
         let remembered = showsHDR ? StreamPreferences.shared.settledHeadroom(for: screen) : 1
@@ -2858,9 +2891,14 @@ final class StreamController {
            let settled = await HeadroomProbe.settledHeadroom(in: window) {
             headroom = settled
         }
-        let nits = headroom.map(VideoToolboxRenderer.exactPeakNits(headroom:))
-        ServalLog.event(.hdrPeak, nits.map { "display peak \($0) nits, asking the host to report it" }
-            ?? "display peak not known yet, leaving the host's default")
+        guard let headroom else {
+            ServalLog.event(.hdrPeak, "display peak not known yet, leaving the host's default")
+            return nil
+        }
+        let nits = VideoToolboxRenderer.peakNits(headroom: headroom)
+        let source = showsHDR ? "headroom \(String(format: "%.2f", headroom)), the fallback"
+            : "a display in SDR"
+        ServalLog.event(.hdrPeak, "display peak \(nits) nits from \(source), asking the host to report it")
         return nits
     }
 
@@ -2880,19 +2918,13 @@ final class StreamController {
         }
     }
 
-    /// Writes the second's colour-path events into the stream log, each
-    /// stamped with milliseconds since the stream was set up. State changes
-    /// use `HDR-T01`; decoded-luma readings use `HDR-L01`.
-    ///
-    /// This is the record that was missing every time an HDR defect got
-    /// diagnosed from a theory: it says what the colour path actually did and
-    /// when, at the resolution the defect happens at. Without Advanced
-    /// Profiling, the event ring is off and this still writes nothing.
+    /// Writes the second's colour-path changes into the stream log as
+    /// `HDR-T01`, each stamped with milliseconds since the stream was set up.
+    /// Without Advanced Profiling the event ring is off & this writes nothing.
     private func logColorEvents(_ sample: ColorSample) {
         guard let diagnostics else { return }
         for event in sample.events {
-            let code: DiagnosticCode = event.contains(" luma ") ? .colorLuma : .colorTransition
-            diagnostics.logStreamEvent("[\(code.rawValue)] \(event)")
+            diagnostics.logStreamEvent("[\(DiagnosticCode.colorTransition.rawValue)] \(event)")
         }
         if sample.eventsDropped > 0 {
             diagnostics.logStreamEvent(
@@ -2918,7 +2950,6 @@ final class StreamController {
         isInterrupted = false
         statisticsTask?.cancel()
         statisticsTask = nil
-        displayColorProbe.stop()
         captureTask?.cancel()
         captureTask = nil
         routeCheckTask?.cancel()
