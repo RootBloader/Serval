@@ -99,7 +99,7 @@ struct ContentView: View {
             if let stream = model.activeStream,
                stream.isStreamEstablished, stream.isFullscreen {
                 SteadyLoadBlur()
-                    .frame(maxWidth: 1200 / displayScale, maxHeight: 1200 / displayScale)
+                    .frame(maxWidth: 1800 / displayScale, maxHeight: 1800 / displayScale)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
@@ -206,12 +206,13 @@ struct ContentView: View {
     }
 }
 
-/// A blur that fullscreen video covers completely, 1200 pixels square. With
-/// only the video to draw, an M2 lowers its graphics clock and macOS draws some
-/// frames too late for a 240 Hz display: 5 to 18% of its refreshes were
-/// skipped. This much extra drawing keeps the clock up, with 1 to 4% skipped,
-/// and ten minutes of streaming stayed cool. Windowed streams skipped 1%
-/// without it, so they don't get one.
+/// A blur that fullscreen video covers completely, up to 1800 pixels square.
+/// With only the video to draw, an M2 lowers its graphics clock and macOS draws
+/// some frames too late for a 240 Hz display: 5 to 18% of its refreshes were
+/// skipped. This much extra drawing keeps the clock up, with 1 to 3% skipped,
+/// and ten minutes of streaming stayed cool. 1200 pixels was enough for 4:4:4
+/// but not for 4:2:0, which is lighter to draw. Windowed streams skipped 1 to
+/// 3% without it, so they don't get one.
 ///
 /// At 60 Hz a late draw still fits, so it's hidden up to 120 Hz. With Reduce
 /// Transparency on, macOS draws it flat and it does nothing.
