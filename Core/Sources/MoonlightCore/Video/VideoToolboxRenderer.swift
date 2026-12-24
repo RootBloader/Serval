@@ -1273,12 +1273,12 @@ struct LowLatencyFrameQueue<Element> {
     }
 }
 
-/// With V-Sync on, waits for `CVDisplayLink` before presenting from the same
-/// three-frame bound as Moonlight-Qt's frame pacer. A tick takes the newest
-/// decoded picture and sheds older ones, because the glass cannot display a
-/// backlog and replaying it only turns a transient stall into standing latency.
-/// With V-Sync off, the queue preserves order and hands frames to the renderer
-/// as soon as they arrive. Neither mode blocks VideoToolbox's output callback.
+/// With V-Sync on, ``RefreshPacer`` gives each refresh one frame, timed by
+/// `CVDisplayLink`. It shows the newest decoded picture and sheds older ones,
+/// because the glass cannot display a backlog and replaying it only turns a
+/// transient stall into standing latency. With V-Sync off, the queue preserves
+/// order and hands frames to the renderer as soon as they arrive. Neither mode
+/// blocks VideoToolbox's output callback.
 fileprivate final class DisplayLinkPresenter: @unchecked Sendable {
     /// Both Core Foundation objects are immutable while retained here and the
     /// mutex transfers each frame as one value between decoder and presenter.
@@ -1293,16 +1293,9 @@ fileprivate final class DisplayLinkPresenter: @unchecked Sendable {
         let profilingSubmittedHostTime: UInt64
     }
 
-    /// One display tick authorizes one frame. Keeping that authorization when
-    /// the queue is empty matches Moonlight's render thread: it wakes at v-sync,
-    /// then waits for a frame and presents that frame as soon as it arrives.
     private struct QueueState: @unchecked Sendable {
         var frames = LowLatencyFrameQueue<PendingFrame>(
             capacity: DisplayLinkPresenter.maximumPendingFrames)
-        var tickAvailable = false
-        /// `inOutputTime.hostTime` for the tick above. Zero means Core Video
-        /// did not provide a valid host timestamp or profiling is off.
-        var tickOutputHostTime: UInt64 = 0
     }
 
     private static let maximumPendingFrames = 3
@@ -1322,6 +1315,10 @@ fileprivate final class DisplayLinkPresenter: @unchecked Sendable {
     private let firstFrameReported = Atomic<Bool>(false)
     private let recordsCVTiming = Atomic<Bool>(false)
     private let lastCVOutputHostTime = Atomic<UInt64>(0)
+    /// The last refresh the link reported, in nanoseconds. Zero until the
+    /// current display's link has reported one.
+    private let refreshTime = Atomic<Int64>(0)
+    private let refreshPeriod = Atomic<Int64>(0)
     private let presentationQueue = DispatchQueue(
         label: "com.rootbloader.serval.video-present",
         qos: .userInteractive)
@@ -1338,6 +1335,9 @@ fileprivate final class DisplayLinkPresenter: @unchecked Sendable {
     private nonisolated(unsafe) var selectedDisplay: CGDirectDisplayID?
     private nonisolated(unsafe) var linkStarted = false
 
+    /// Only the presentation queue touches the pacer. The timer ends its holds.
+    private nonisolated(unsafe) var pacer = RefreshPacer()
+    private nonisolated(unsafe) var holdTimer: (any DispatchSourceTimer)?
 
     init(renderer: AVSampleBufferVideoRenderer,
          exact: ExactPresenter,
@@ -1353,7 +1353,12 @@ fileprivate final class DisplayLinkPresenter: @unchecked Sendable {
         self.colorTape = colorTape
         self.vSyncEnabled = vSyncEnabled
         self.firstFramePresented = firstFramePresented
-        link = vSyncEnabled ? makeLink(displayID: nil) : nil
+        guard vSyncEnabled else { return }
+        link = makeLink(displayID: nil)
+        let timer = DispatchSource.makeTimerSource(flags: .strict, queue: presentationQueue)
+        timer.setEventHandler { [weak self] in self?.holdEnded() }
+        timer.activate()
+        holdTimer = timer
     }
 
     var hasPresentedFrame: Bool {
@@ -1376,10 +1381,9 @@ fileprivate final class DisplayLinkPresenter: @unchecked Sendable {
 
     deinit {
         acceptsFrames.store(false, ordering: .releasing)
+        holdTimer?.cancel()
         queueState.withLock {
             $0.frames.removeAll()
-            $0.tickAvailable = false
-            $0.tickOutputHostTime = 0
             pendingFrameCount.store(0, ordering: .relaxed)
         }
         linkLock.lock()
@@ -1396,6 +1400,8 @@ fileprivate final class DisplayLinkPresenter: @unchecked Sendable {
         stopLinkLocked()
         selectedDisplay = displayID
         guard vSyncEnabled else { return }
+        refreshTime.store(0, ordering: .releasing)
+        refreshPeriod.store(0, ordering: .relaxed)
         link = makeLink(displayID: displayID)
         if acceptsFrames.load(ordering: .acquiring) {
             startLinkLocked()
@@ -1411,11 +1417,10 @@ fileprivate final class DisplayLinkPresenter: @unchecked Sendable {
     func start() {
         queueState.withLock {
             $0.frames.removeAll()
-            $0.tickAvailable = false
-            $0.tickOutputHostTime = 0
             pendingFrameCount.store(0, ordering: .relaxed)
         }
         firstFrameReported.store(false, ordering: .releasing)
+        presentationQueue.async { [weak self] in self?.pacer = RefreshPacer() }
         acceptsFrames.store(true, ordering: .releasing)
         guard vSyncEnabled else { return }
         linkLock.lock()
@@ -1428,11 +1433,12 @@ fileprivate final class DisplayLinkPresenter: @unchecked Sendable {
         acceptsFrames.store(false, ordering: .releasing)
         queueState.withLock {
             $0.frames.removeAll()
-            $0.tickAvailable = false
-            $0.tickOutputHostTime = 0
             pendingFrameCount.store(0, ordering: .relaxed)
         }
-        presentationQueue.async { [exact] in exact.releaseFrames() }
+        presentationQueue.async { [weak self, exact] in
+            self?.pacer = RefreshPacer()
+            exact.releaseFrames()
+        }
         linkLock.lock()
         stopLinkLocked()
         linkLock.unlock()
@@ -1448,8 +1454,8 @@ fileprivate final class DisplayLinkPresenter: @unchecked Sendable {
                 receptionMilliseconds: Double,
                 hostProcessingMilliseconds: Double) -> Bool {
         let result = queueState.withLock {
-            state -> (accepted: Bool, ready: Bool, evicted: Int) in
-            guard acceptsFrames.load(ordering: .acquiring) else { return (false, false, 0) }
+            state -> (accepted: Bool, evicted: Int) in
+            guard acceptsFrames.load(ordering: .acquiring) else { return (false, 0) }
             let evicted = state.frames.append(PendingFrame(
                 imageBuffer: imageBuffer,
                 formatDescription: formatDescription,
@@ -1461,33 +1467,91 @@ fileprivate final class DisplayLinkPresenter: @unchecked Sendable {
             let depth = state.frames.count
             pendingFrameCount.store(depth, ordering: .relaxed)
             counters.recordInFlight(depth)
-            return (true, state.tickAvailable, evicted)
+            return (true, evicted)
         }
         guard result.accepted else { return false }
         counters.countDropped(result.evicted)
         // A display-link creation failure must degrade to immediate queued
         // presentation rather than leaving a perfectly decoded stream blank.
-        if result.ready || !linkIsRunning.load(ordering: .acquiring) {
+        if linkIsRunning.load(ordering: .acquiring) {
+            presentationQueue.async { [weak self] in self?.paceNewestFrame() }
+        } else {
             schedulePresentation()
         }
         return true
     }
 
-    /// Waits out any already-scheduled display tick, then presents the bounded
-    /// remainder. `VideoToolboxRenderer.drain()` is a lifecycle/test operation,
-    /// so bypassing v-sync here cannot alter the live frame path.
+    /// Presents whatever is queued. `VideoToolboxRenderer.drain()` is a
+    /// lifecycle/test operation, so bypassing v-sync here cannot alter the live
+    /// frame path.
     func drain() {
         presentationQueue.sync {
-            while presentNextFrame(requiresTick: false) {}
+            while presentNextFrame() {}
         }
     }
 
+    private func paceNewestFrame() {
+        // Two frames can arrive before this runs once, and the first pass
+        // takes both.
+        guard pendingFrameCount.load(ordering: .relaxed) > 0 else { return }
+        let now = Int64(monotonicNanoseconds())
+        guard let refresh = currentRefresh(at: now) else {
+            pacer = RefreshPacer()
+            _ = presentNextFrame(newestBefore: .max)
+            return
+        }
+        switch pacer.frameArrived(at: now, refresh: refresh) {
+        case .show:
+            presentPacedFrame(refresh)
+        case .hold(let until):
+            holdTimer?.schedule(deadline: DispatchTime(uptimeNanoseconds: UInt64(until)),
+                                leeway: .nanoseconds(0))
+        case .keepHolding:
+            break
+        }
+    }
+
+    private func holdEnded() {
+        let now = Int64(monotonicNanoseconds())
+        // A wakeup for an earlier hold can already be queued when a new hold
+        // moves the timer.
+        guard let until = pacer.heldUntil, now >= until else { return }
+        guard let refresh = currentRefresh(at: now) else {
+            pacer = RefreshPacer()
+            _ = presentNextFrame(newestBefore: .max)
+            return
+        }
+        pacer.holdEnded(at: now, refresh: refresh)
+        presentPacedFrame(refresh)
+    }
+
+    private func presentPacedFrame(_ refresh: RefreshPacer.Refresh) {
+        presentNextFrame(newestBefore: pacer.filledOpening.map(refresh.closing(after:)) ?? .max)
+    }
+
+    /// Nil when the link hasn't reported a refresh in the last second.
+    private func currentRefresh(at now: Int64) -> RefreshPacer.Refresh? {
+        let time = refreshTime.load(ordering: .acquiring)
+        let period = refreshPeriod.load(ordering: .relaxed)
+        guard time > 0, period > 0, now - time < 1_000_000_000 else { return nil }
+        return RefreshPacer.Refresh(time: time, period: period)
+    }
+
     fileprivate func displayLinkFired(now: CVTimeStamp, outputTime: CVTimeStamp) {
-        guard acceptsFrames.load(ordering: .acquiring) else { return }
-        var outputHostTime: UInt64 = 0
-        if recordsCVTiming.load(ordering: .acquiring),
-           outputTime.flagOptions.contains(.hostTimeValid) {
-            outputHostTime = outputTime.hostTime
+        guard acceptsFrames.load(ordering: .acquiring),
+              outputTime.flagOptions.contains(.hostTimeValid) else { return }
+        let refresh = Int64(machDeltaNanoseconds(later: outputTime.hostTime, earlier: 0))
+        let previousRefresh = refreshTime.load(ordering: .relaxed)
+        if outputTime.flagOptions.contains(.videoRefreshPeriodValid), outputTime.videoTimeScale > 0 {
+            refreshPeriod.store(outputTime.videoRefreshPeriod * 1_000_000_000
+                                / Int64(outputTime.videoTimeScale), ordering: .relaxed)
+        } else if (2_000_000...50_000_000).contains(refresh - previousRefresh) {
+            // Anything longer is a pause in the callbacks, not a refresh.
+            refreshPeriod.store(refresh - previousRefresh, ordering: .relaxed)
+        }
+        refreshTime.store(refresh, ordering: .releasing)
+        if recordsCVTiming.load(ordering: .acquiring) {
+            let outputHostTime = outputTime.hostTime
             let previous = lastCVOutputHostTime.exchange(outputHostTime, ordering: .relaxed)
             let period = previous > 0 && outputHostTime >= previous
                 ? machDeltaNanoseconds(later: outputHostTime, earlier: previous)
@@ -1497,66 +1561,46 @@ fileprivate final class DisplayLinkPresenter: @unchecked Sendable {
                 : 0
             counters.recordCVCallback(periodNanoseconds: period, leadNanoseconds: lead)
         }
-        let hasFrame = queueState.withLock { state -> Bool in
-            state.tickAvailable = true
-            state.tickOutputHostTime = outputHostTime
-            return !state.frames.isEmpty
-        }
-        if hasFrame { schedulePresentation() }
     }
 
     private func schedulePresentation() {
         guard !presentationScheduled.exchange(true, ordering: .acquiringAndReleasing) else { return }
         presentationQueue.async { [weak self] in
             guard let self else { return }
-            _ = self.presentNextFrame(
-                requiresTick: self.linkIsRunning.load(ordering: .acquiring))
+            _ = self.presentNextFrame()
             self.presentationScheduled.store(false, ordering: .releasing)
 
-            // A tick or a new frame may have arrived while the scheduled bit
-            // was held. Recheck the pair after releasing it so that event is
-            // not delayed until another refresh.
-            let linkRunning = self.linkIsRunning.load(ordering: .acquiring)
-            let ready = self.queueState.withLock { state in
-                !state.frames.isEmpty && (!linkRunning || state.tickAvailable)
-            }
+            // A new frame may have arrived while the scheduled bit was held.
+            // Recheck after releasing it so that frame isn't left waiting for
+            // the one after it.
+            let ready = self.queueState.withLock { !$0.frames.isEmpty }
             if self.acceptsFrames.load(ordering: .acquiring), ready {
                 self.schedulePresentation()
             }
         }
     }
 
+    /// Shows the oldest queued frame, or with a `closing` time the newest one,
+    /// dropping the rest. `closing` is when the refresh it's meant for stops
+    /// taking frames.
     @discardableResult
-    private func presentNextFrame(requiresTick: Bool) -> Bool {
+    private func presentNextFrame(newestBefore closing: Int64? = nil) -> Bool {
         guard acceptsFrames.load(ordering: .acquiring) else {
             queueState.withLock {
                 $0.frames.removeAll()
-                $0.tickAvailable = false
-                $0.tickOutputHostTime = 0
                 pendingFrameCount.store(0, ordering: .relaxed)
             }
             return false
         }
         guard let admitted = queueState.withLock({
-            state -> (frame: PendingFrame, outputHostTime: UInt64, discarded: Int)? in
-            guard !requiresTick || state.tickAvailable else { return nil }
-            guard !state.frames.isEmpty else { return nil }
-            let outputHostTime = requiresTick ? state.tickOutputHostTime : 0
-            if requiresTick {
-                state.tickAvailable = false
-                state.tickOutputHostTime = 0
-            }
-            let taken: (element: PendingFrame, discarded: Int)?
-            if requiresTick {
-                taken = state.frames.takeNewest()
-            } else {
-                taken = state.frames.takeOldest().map { ($0, 0) }
-            }
-            guard let taken else { return nil }
+            state -> (element: PendingFrame, discarded: Int)? in
+            let taken = closing == nil
+                ? state.frames.takeOldest().map { ($0, 0) }
+                : state.frames.takeNewest()
             pendingFrameCount.store(state.frames.count, ordering: .relaxed)
-            return (taken.element, outputHostTime, taken.discarded)
+            return taken
         }) else { return false }
-        let (frame, outputHostTime, discarded) = admitted
+        let (frame, discarded) = admitted
         counters.countDropped(discarded)
 
         var sample: CMSampleBuffer?
@@ -1564,18 +1608,14 @@ fileprivate final class DisplayLinkPresenter: @unchecked Sendable {
             guard let ready = readySample(for: frame) else { return true }
             sample = ready
         }
-        // The sample is marked DisplayImmediately, but only after this presenter
-        // has admitted one frame for the current display tick. AVFoundation
-        // replaces its queued image without becoming a second pacing stage.
+        // The sample is marked DisplayImmediately, so AVFoundation replaces its
+        // queued image without becoming a second pacing stage.
         let interval = signposter.beginInterval("enqueue")
-        if frame.profilingSubmittedHostTime > 0, outputHostTime > 0 {
-            let enqueueHostTime = mach_absolute_time()
+        if frame.profilingSubmittedHostTime > 0, let closing {
             counters.recordCVPresentation(
                 waitNanoseconds: machDeltaNanoseconds(
-                    later: enqueueHostTime, earlier: frame.profilingSubmittedHostTime),
-                lateNanoseconds: enqueueHostTime > outputHostTime
-                    ? machDeltaNanoseconds(later: enqueueHostTime, earlier: outputHostTime)
-                    : 0)
+                    later: mach_absolute_time(), earlier: frame.profilingSubmittedHostTime),
+                lateNanoseconds: UInt64(max(0, Int64(monotonicNanoseconds()) - closing)))
         }
         if let sample {
             ServalVideoRendererEnqueue(renderer, sample)

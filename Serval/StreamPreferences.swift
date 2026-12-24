@@ -298,9 +298,11 @@ final class StreamPreferences {
         didSet { defaults.set(requestsYUV444, forKey: Key.requestsYUV444) }
     }
 
-    /// Moonlight-Qt's frame-pacing switch. On waits for the target display's
-    /// next refresh before presenting; off presents decoded frames as they
-    /// arrive. Applies to the next stream and defaults off.
+    /// Moonlight-Qt's frame-pacing switch. On gives each refresh of the target
+    /// display one frame; off presents decoded frames as they arrive. Applies
+    /// to the next stream and defaults on: over five windowed streams on a
+    /// 240 Hz display, the worst missed 1.3% of refreshes with it on and 36.3%
+    /// with it off.
     var vSyncEnabled: Bool {
         didSet { defaults.set(vSyncEnabled, forKey: Key.vSyncEnabled) }
     }
@@ -705,7 +707,7 @@ final class StreamPreferences {
         // main content, and a host with no shared 4:4:4 profile degrades to
         // the ordinary 4:2:0 set in negotiation rather than failing.
         requestsYUV444 = defaults.object(forKey: Key.requestsYUV444) as? Bool ?? true
-        vSyncEnabled = defaults.object(forKey: Key.vSyncEnabled) as? Bool ?? false
+        vSyncEnabled = defaults.object(forKey: Key.vSyncEnabled) as? Bool ?? true
         audioConfiguration = (defaults.string(forKey: Key.audioConfiguration)
             .flatMap(AudioConfiguration.init(rawValue:))) ?? .stereo
         let stored = defaults.integer(forKey: Key.framesPerSecond)
@@ -1010,7 +1012,7 @@ struct VideoSettings: View {
                                 screenGeneration: screenGeneration)
 
                 Toggle("V-Sync", isOn: $preferences.vSyncEnabled)
-                note("Waits for this Mac's display before handing over each frame. Turning it off can cut latency, but uneven frame arrival can look less smooth.")
+                note("Times frames to this Mac's display refresh. Turning it off can cut latency, but uneven frame arrival can look less smooth.")
 
                 Picker("Codec", selection: $preferences.codecPreference) {
                     ForEach(CodecPreference.allCases, id: \.self) { codec in

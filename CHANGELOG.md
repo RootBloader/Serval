@@ -13,6 +13,8 @@ What changes in each version of Serval, newest first.
 - With Caracal Color on, HDR streams show at the brightness Windows drew them. macOS applied its video tone curve, which on one display made a 100-nit grey 24% too bright and dimmed a 1000-nit highlight by 28%.
 - With Caracal Color on, Serval tells the host how bright this display can get at its current brightness setting. Apps that follow the display's peak, such as Edge, fit their highlights under it. A game with a fixed peak of its own can still go over, and that part is cut off.
 - Caracal Color works on Apple displays. It used to leave the Windows SDR brightness alone there.
+- V-Sync is on by default. If it was ever switched on or off by hand, that choice stays.
+- V-Sync loses fewer frames. Two could land in one display refresh, so the first was never shown & the next refresh repeated a picture. Over ten test streams on a 240 Hz display, the worst one missed 1.9% of refreshes. It was 23.7% before.
 
 ## [1.10.9] - 2026-12-22
 

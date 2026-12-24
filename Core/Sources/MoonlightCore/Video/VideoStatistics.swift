@@ -67,7 +67,7 @@ public struct VideoStatistics: Sendable, Hashable {
     public var lastFrameAge: Duration
 
     /// Advanced Profiling measurements taken from `CVDisplayLink`'s
-    /// `CVTimeStamp` values and the paced frame that consumes each tick. These
+    /// `CVTimeStamp` values and from each frame V-Sync paces. These
     /// stay zero when profiling or V-Sync is off.
     public var cvDisplayLinkCallbacks: Int
     public var cvDisplayPeriodMilliseconds: Double

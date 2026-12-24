@@ -53,9 +53,12 @@ requests, and state changes worth knowing. On (Settings > Stream, or
 - Core Video timing (`cv*` tape fields, V-Sync on only): `cvPer` refresh
   interval, `cvLead` time from callback to predicted output, `cvWait` and
   `cvWaitW` mean and worst time a frame waited in the presenter, `cvLate`
-  mean time past the target, `cvMiss` frames enqueued late. A `cvWait` near
-  half of `cvPer` is normal; rising `cvMiss` with `cvLate` means missed
-  refreshes.
+  mean time past the last safe moment for the refresh it was meant for,
+  `cvMiss` frames handed over after that moment. A `cvWait` anywhere from 0 to
+  `cvPer` is normal, because it follows when frames arrive within a refresh.
+  Rising `cvMiss` with `cvLate` means missed refreshes. That moment is computed
+  from the display link, so a low `cvMiss` doesn't prove macOS showed every
+  frame. The Hitches instrument does.
 
 ## Which file a code lands in
 
