@@ -1010,7 +1010,7 @@ struct VideoSettings: View {
                                 screenGeneration: screenGeneration)
 
                 Toggle("V-Sync", isOn: $preferences.vSyncEnabled)
-                note("Waits for this Mac's display before handing over each frame. Turning it off can cut latency, but uneven frame arrival can look less smooth.")
+                note("Times frames to this Mac's display refresh. Turning it off can cut latency, but uneven frame arrival can look less smooth.")
 
                 Picker("Codec", selection: $preferences.codecPreference) {
                     ForEach(CodecPreference.allCases, id: \.self) { codec in
