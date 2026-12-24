@@ -18,5 +18,7 @@ extension ServalLog {
         let version = info?["CFBundleShortVersionString"] as? String ?? "?"
         let build = info?["CFBundleVersion"] as? String ?? "?"
         event(.launched, "Serval \(version) (\(build))")
+        // Decided in `ServalMain.main()`, before this log was open.
+        event(.launched, UnsyncedEvents.launchLine)
     }
 }

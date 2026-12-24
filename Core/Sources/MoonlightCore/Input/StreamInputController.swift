@@ -450,7 +450,9 @@ public final class StreamInputController {
     /// Foreground re-entry only captures when the Mac pointer is already over
     /// this rectangle. This keeps Cmd-Tab from hiding a pointer that is sitting
     /// on another Mac window.
-    public var cursorCaptureViewportProvider: (() -> CGRect?)?
+    public var cursorCaptureViewportProvider: (() -> CGRect?)? {
+        didSet { motionViewport = nil }
+    }
 
     /// Decides whether a cursor may leave through one mapped viewport edge.
     /// Nil permits every edge, which is the ordinary windowed behavior. The
@@ -551,6 +553,7 @@ public final class StreamInputController {
         cursor = CursorCapture()
         systemShortcuts = SystemShortcutCapture()
         expose = MissionControlWatch()
+        mouseCoalescing = SystemMouseCoalescing()
         motionRouter = PointerMotionRouter()
         cursorTargetOverride = nil
         streamWindowIsKeyOverride = nil
@@ -564,6 +567,7 @@ public final class StreamInputController {
         cursor: any CursorCapturing = NoopCursorCapture(),
         systemShortcuts: any SystemShortcutCapturing = NoopSystemShortcutCapture(),
         expose: any ExposeWatching = NoopExposeWatch(),
+        mouseCoalescing: any MouseCoalescingSwitching = DetachedMouseCoalescing(),
         pointerSink: any PointerEventSink = MoonlightPointerEventSink(),
         cursorTarget: (() -> CursorCaptureTarget?)? = nil,
         streamWindowIsKey: (() -> Bool)? = nil
@@ -574,6 +578,7 @@ public final class StreamInputController {
         self.cursor = cursor
         self.systemShortcuts = systemShortcuts
         self.expose = expose
+        self.mouseCoalescing = mouseCoalescing
         pointerPipeline = PointerInputPipeline(sink: pointerSink)
         // The same sink the pipeline uses. Ordinary relative motion is one
         // stream of packets whichever side of the handover sends it, so a test
@@ -807,10 +812,20 @@ public final class StreamInputController {
         // Every kind handled below moves something the snapshot carries: a
         // position report moves the pinned edges, an acknowledgement or an edge
         // moves ownership and the generation with it.
-        defer { publishPointerPolicy() }
-        // A new host state is a new question for the gate. Whatever it refused
-        // was refused about a seam point this packet may have just moved.
-        refusedHandoffEdges = []
+        defer {
+            // A refusal is the gate's answer about one edge & one seam point,
+            // & the seam point comes from the host position. It stands until
+            // that position or the ownership it was reported under changes.
+            // Cleared on every report, 60 times a second, the sample path
+            // would raise the same crossing again after each one & hold
+            // motion back until the main actor refused it again.
+            if !refusedHandoffEdges.isEmpty,
+               cursorSync.latestHostPosition != refusedHandoffPosition
+                || cursorSync.ownershipGeneration != refusedHandoffGeneration {
+                refusedHandoffEdges = []
+            }
+            publishPointerPolicy()
+        }
         switch packet.kind {
         case .capabilities:
             let usedNormalizedMotion = usesCursorSynchronizedRelativeMotion
@@ -998,6 +1013,8 @@ public final class StreamInputController {
             self?.release()
         }, becomeKey: { [weak self] in
             self?.captureOnForeground()
+        }, geometryChanged: { [weak self] in
+            self?.streamWindowGeometryChanged()
         })
     }
 
@@ -1256,12 +1273,226 @@ public final class StreamInputController {
     /// place that turns out not to have changed anything costs less than
     /// working out whether it did.
     private func publishPointerPolicy() {
-        // The viewport goes with the policy rather than on its own schedule.
-        // Every transition that can change which transport is running, a
-        // capture, a resize, a fullscreen toggle, an ownership move, already
-        // calls this, and the normalized branch on the sample path needs a
-        // viewport that belongs to the same moment as the transport naming it.
-        motionRouter.publish(pointerPolicy())
+        let policy = pointerPolicy()
+        noteMotionLaw(under: policy)
+        motionRouter.publish(policy)
+        // The cached viewport is dropped with the policy rather than on its
+        // own schedule. Every transition that can change which transport is
+        // running, a capture, a resize, a fullscreen toggle, an ownership move,
+        // already calls this, & the normalized branch on the sample path needs
+        // a viewport that belongs to the same moment as the transport naming it.
+        motionViewport = nil
+        applyMouseCoalescing(under: policy)
+    }
+
+    // MARK: - Motion law
+
+    /// The unit pointer motion goes out in, & who sends it.
+    ///
+    /// A switch between two of these in the middle of a movement changes how
+    /// far the rest of that movement goes, so every switch inside one capture
+    /// is logged with its reason (`INP-032`).
+    enum MotionLaw: String, Sendable {
+        /// Device counts from GameController, as the ordinary relative packet.
+        case gameControllerCounts = "gamecontroller"
+        /// Device counts from AppKit's events, as the same packet.
+        case appKitCounts = "macos"
+        /// macOS-accelerated points as a fraction of the viewport.
+        case desktop = "desktop"
+        /// The cursor's position.
+        case absolute = "absolute"
+    }
+
+    nonisolated static func motionLaw(
+        under policy: PointerMotionRouter.PolicySnapshot
+    ) -> MotionLaw? {
+        switch policy.transport {
+        case .suspended: nil
+        case .normalized: .desktop
+        case .absolute: .absolute
+        case .ordinary:
+            policy.deltaSource == .gameController ? .gameControllerCounts : .appKitCounts
+        }
+    }
+
+    /// Records what the policy about to be published does to the motion law.
+    ///
+    /// Two things hang on it. GameController starting or stopping as the
+    /// sender moves the line between the samples it owes the host & the
+    /// ones AppKit owes (see ``GameControllerSilence``), & that line has to
+    /// be drawn before the router sees the new policy. And a switch from one
+    /// law to another inside a capture gets its log line here, which is the
+    /// one place every cause of a switch passes through.
+    private func noteMotionLaw(under policy: PointerMotionRouter.PolicySnapshot) {
+        let law = Self.motionLaw(under: policy)
+        let gameControllerSends = law == .gameControllerCounts
+        if gameControllerSends != gameControllerSendsMotion {
+            gameControllerSendsMotion = gameControllerSends
+            if gameControllerSends {
+                // Only a handover inside a capture leaves AppKit owing
+                // anything. Before the first law of a capture nothing was
+                // being sent, & movement from then isn't the host's.
+                if installedMotionLaw != nil {
+                    gameControllerSilence.gameControllerTookOver(at: uptime)
+                }
+            } else if let activity = gameControllerActivity {
+                gameControllerSilence.gameControllerStopped(
+                    lastDeltaAt: activity.lastDeltaAt)
+            }
+        }
+        // Read by the line below & by nothing after this publish.
+        defer {
+            pendingSourceFlip = nil
+            motionSwitchHeldFor = nil
+        }
+        guard let law, law != installedMotionLaw else { return }
+        if let previous = installedMotionLaw {
+            logMotionSwitch(from: previous, to: law)
+        }
+        installedMotionLaw = law
+    }
+
+    private func logMotionSwitch(from previous: MotionLaw, to law: MotionLaw) {
+        let line = Self.motionSwitchLine(
+            from: previous,
+            to: law,
+            reason: motionSwitchReason(from: previous, to: law),
+            sinceMovement: lastRelativeMotionEventTime > 0
+                ? uptime - lastRelativeMotionEventTime : nil,
+            heldFor: motionSwitchHeldFor,
+            flip: pendingSourceFlip)
+        ServalLog.event(.pointerMotionSwitched, line)
+        onMotionSwitchLogged?(line)
+    }
+
+    /// Why the law moved, read from the state that moved it.
+    private func motionSwitchReason(from previous: MotionLaw,
+                                    to law: MotionLaw) -> String {
+        if law == .absolute || previous == .absolute { return "pointer-mode" }
+        if law == .desktop { return "host-cursor-visible" }
+        if previous == .desktop {
+            guard cursorSync.enabled else { return "cursor-sync-off" }
+            guard case .windows = cursorSync.ownership else { return "ownership" }
+            guard let flags = cursorSync.latestHostFlags,
+                  cursorSync.latestHostPositionIsCurrent else {
+                return "host-cursor-unknown"
+            }
+            var states: [String] = []
+            if flags & CursorSyncFlags.cursorHidden != 0 { states.append("hidden") }
+            if flags & CursorSyncFlags.cursorClipped != 0 { states.append("clipped") }
+            if flags & CursorSyncFlags.foregroundFullscreen != 0 { states.append("fullscreen") }
+            if flags & CursorSyncFlags.handoffSuppressed != 0 { states.append("suppressed") }
+            if flags & CursorSyncFlags.hostDisabled != 0 { states.append("disabled") }
+            return states.isEmpty ? "host-cursor-restricted"
+                                  : "host-cursor-" + states.joined(separator: "+")
+        }
+        if pendingSourceFlip != nil {
+            return law == .appKitCounts ? "gamecontroller-silent"
+                                        : "gamecontroller-delivering"
+        }
+        return "mouse-list"
+    }
+
+    /// One `INP-032` line. Pure, so a test can pin the text a log reader
+    /// greps for.
+    nonisolated static func motionSwitchLine(
+        from previous: MotionLaw,
+        to law: MotionLaw,
+        reason: String,
+        sinceMovement: TimeInterval?,
+        heldFor: TimeInterval?,
+        flip: GameControllerSilence.Flip?
+    ) -> String {
+        var line = "pointer motion \(previous.rawValue)->\(law.rawValue) reason=\(reason)"
+        if let flip {
+            line += String(format: " main-late-ms=%.1f gc-deltas=%d/%d macos-samples=%d span-ms=%.0f",
+                           flip.mainLateness * 1_000,
+                           flip.gameControllerDeltas,
+                           flip.gameControllerDeltasInAll,
+                           flip.appKitSamples,
+                           flip.span * 1_000)
+            if law == .appKitCounts {
+                line += String(format: " carried=(%.0f,%.0f)", flip.carriedX, flip.carriedY)
+            }
+        }
+        // Negative when a test's clock & its events disagree. Nothing to say.
+        if let sinceMovement, sinceMovement >= 0 {
+            line += String(format: " since-movement-ms=%.0f", sinceMovement * 1_000)
+        }
+        if let heldFor {
+            line += String(format: " held-ms=%.0f", max(heldFor, 0) * 1_000)
+        }
+        return line
+    }
+
+    // MARK: - Mouse coalescing
+
+    /// Whether AppKit may merge queued mouse motion under this policy.
+    ///
+    /// It may whenever AppKit's motion isn't going out as device counts.
+    /// Measured on macOS 27, 50 synthetic mouse-moved events posted to a
+    /// process that wasn't reading its queue: with coalescing on they arrived
+    /// as one event whose `deltaX` & `deltaY` were the sum of all 50, stamped
+    /// with the first one's time, at the last one's position. So the desktop
+    /// transport loses no distance & absolute mode gets the newest position.
+    ///
+    /// The same event's unaccelerated movement was the last event's alone, not
+    /// the sum. That's why coalescing stays off while AppKit is the source of
+    /// ordinary relative motion: a game would get one report's counts for a
+    /// whole burst.
+    ///
+    /// With coalescing off for every transport, an 8 kHz mouse puts 8,000
+    /// events a second on the main thread in a game where GameController is
+    /// the source & each of them is discarded.
+    nonisolated static func coalescesMouseEvents(
+        under policy: PointerMotionRouter.PolicySnapshot
+    ) -> Bool {
+        !(policy.transport == .ordinary && policy.deltaSource == .appKit)
+    }
+
+    /// Applies ``coalescesMouseEvents(under:)`` while capturing. The setting
+    /// is process-wide, so it's written only when the answer changes.
+    private func applyMouseCoalescing(under policy: PointerMotionRouter.PolicySnapshot) {
+        guard isCapturing, mouseCoalescingBeforeCapture != nil else { return }
+        // A suspected silence, or samples still owed across a handover, need
+        // one event per device report for the same reason.
+        let coalesces = Self.coalescesMouseEvents(under: policy)
+            && !gameControllerSilence.needsEveryEvent
+        guard coalesces != mouseCoalescingApplied else { return }
+        mouseCoalescingApplied = coalesces
+        mouseCoalescing.isEnabled = coalesces
+    }
+
+    /// The streamed viewport for the motion path, resolved once per change
+    /// rather than once per event.
+    ///
+    /// The provider asks AppKit to convert the content view's bounds to the
+    /// screen. Asked for every desktop & absolute sample, that would run at
+    /// the mouse's report rate. The answer changes when the window moves, resizes,
+    /// changes screen or enters or leaves fullscreen, when the provider is
+    /// replaced, & when the policy is republished; each of those drops the
+    /// cached one. The age bound is for a provider whose answer depends on
+    /// something none of them announce.
+    private func resolvedMotionViewport() -> CGRect? {
+        let now = uptime
+        if let cached = motionViewport,
+           now >= cached.at, now - cached.at < Self.motionViewportLifetime {
+            return cached.rect
+        }
+        let rect = cursorCaptureViewportProvider?()
+        motionViewport = (rect, now)
+        return rect
+    }
+
+    private static let motionViewportLifetime: TimeInterval = 0.5
+
+    /// The stream window moved, resized, changed screen or changed fullscreen
+    /// state. Both things computed from its geometry are asked again.
+    private func streamWindowGeometryChanged() {
+        motionViewport = nil
+        guard !refusedHandoffEdges.isEmpty else { return }
+        refusedHandoffEdges = []
+        publishPointerPolicy()
     }
 
     /// Everything the sample path is allowed to know, computed from the state
@@ -1329,8 +1560,18 @@ public final class StreamInputController {
         for transport: PointerMotionRouter.Transport
     ) -> PointerMotionRouter.DeltaSource {
         Self.deltaSource(for: transport,
-                         gameControllerAvailable: gameControllerMouse?.isAvailable == true
-                            && !gameControllerMouseIsSilent)
+                         gameControllerAvailable: gameControllerIsListed
+                            && !gameControllerSilence.isSilent)
+    }
+
+    /// Whether GameController lists a mouse to read.
+    private var gameControllerIsListed: Bool {
+        gameControllerActivityOverride != nil || gameControllerMouse?.isAvailable == true
+    }
+
+    /// When GameController last delivered, or nil with no source to ask.
+    private var gameControllerActivity: GCMouseActivity? {
+        gameControllerActivityOverride?() ?? gameControllerMouse?.activity
     }
 
     /// Kept as one pure decision so tests do not depend on which physical mouse
@@ -1369,11 +1610,7 @@ public final class StreamInputController {
     /// sampling window. The raw `mouseMovedHandler` delta therefore wants
     /// inverting before it means what the rest of this file means by `deltaY`.
     ///
-    /// This is the only place the two conventions meet. The tape checks it:
-    /// `nsDY` and `gcDY` are the signed per-second sums of both paths' `deltaY`
-    /// as the router receives them, so the two agreeing in sign over a second
-    /// of real motion is the inversion holding, and disagreeing is this line
-    /// being backwards.
+    /// This is the only place the two conventions meet.
     ///
     /// Reachable from a test rather than private, so the direction is pinned by
     /// something that fails out loud if it is changed on a hunch instead of on
@@ -1426,7 +1663,8 @@ public final class StreamInputController {
     /// a release that warps the still-hidden cursor there before revealing it.
     ///
     /// False means the crossing was not worth completing and the caller should
-    /// carry on with the sample. Three ways that happens. The generation moved
+    /// carry on with the sample, which includes sending the outward motion the
+    /// router held back for it. Three ways that happens. The generation moved
     /// on, so the crossing belongs to ownership that has already ended. The
     /// preconditions the snapshot was published under no longer hold, which is
     /// re-checked rather than trusted: a snapshot is what the main actor last
@@ -1437,8 +1675,13 @@ public final class StreamInputController {
     private func completeEdgeCrossing(
         _ crossing: PointerMotionRouter.PendingEdgeCrossing
     ) -> Bool {
-        guard crossing.generation == cursorSync.ownershipGeneration,
-              pinnedHostEdges.contains(crossing.edge),
+        guard crossing.generation == cursorSync.ownershipGeneration else {
+            // Raised under ownership that has ended. The motion held back
+            // with it belongs to that ownership too.
+            motionRouter.discardWithheldMotion()
+            return false
+        }
+        guard pinnedHostEdges.contains(crossing.edge),
               let position = cursorSync.latestHostPosition,
               let target = edgeCursorScreenPoint(crossing.edge,
                                                  atTopLeft: position) else {
@@ -1447,6 +1690,8 @@ public final class StreamInputController {
         guard cursorHandoffIsAllowed(through: crossing.edge, at: target) else {
             refusedHandoffEdges.insert(
                 PointerMotionRouter.HostEdges(crossing.edge))
+            refusedHandoffPosition = position
+            refusedHandoffGeneration = cursorSync.ownershipGeneration
             publishPointerPolicy()
             return false
         }
@@ -1457,22 +1702,8 @@ public final class StreamInputController {
 
     // MARK: - GameController mouse
 
-    /// Whether the per-second signed `deltaY` sums are accumulated.
-    ///
-    /// Advanced Profiling only, the same bar the packet trace sits behind. With
-    /// it off the mouse handler pays one relaxed load and a branch, which is
-    /// what it costs to be able to answer the sign question at all without
-    /// leaving an atomic add on a path that runs a thousand times a second for
-    /// the rest of the session.
-    public var recordsDeltaSignSums = false {
-        didSet {
-            appKitDeltaYSum.isRecording = recordsDeltaSignSums
-            gameControllerDeltaYSum.isRecording = recordsDeltaSignSums
-        }
-    }
-
-    /// Per-delta timing on both motion paths, behind the same bar and for the
-    /// same reason: with it off each handler pays one relaxed load and a branch.
+    /// Per-delta timing on both motion paths, Advanced Profiling only. With it
+    /// off each handler pays one relaxed load & a branch.
     ///
     /// This is the only measurement of the GameController path, which is the
     /// path that carries motion whenever a `GCMouse` is attached. Before it,
@@ -1504,22 +1735,6 @@ public final class StreamInputController {
         motionRouter.policy.deltaSource
     }
 
-    /// The signed `deltaY` sums since this was last asked, and a fresh window.
-    ///
-    /// Both paths are live at once, because the NSEvent monitor never stops, so
-    /// over a second of real motion the two describe the same physical hand.
-    /// Which is exactly what makes them a check on
-    /// ``routedDeltaY(fromGameController:)``: agreeing in sign is that
-    /// inversion holding, and disagreeing is it being backwards.
-    ///
-    /// Both sides count the same thing, a sample the router acted on, so a
-    /// transport the router does not own leaves both at zero rather than one of
-    /// them carrying motion the other has no entry for.
-    public func takeDeltaSignSums() -> MotionDeltaSignSums {
-        MotionDeltaSignSums(appKit: appKitDeltaYSum.take(),
-                            gameController: gameControllerDeltaYSum.take())
-    }
-
     /// Test seam for the GameController mouse. False in the app.
     ///
     /// `GCMouse.mice()` answers empty until the framework has finished its own
@@ -1546,59 +1761,98 @@ public final class StreamInputController {
         observeGameControllerMice()
     }
 
-    /// Moves game input to AppKit's samples when GameController has gone
-    /// quiet, and back once it delivers again. True when this call moved it to
-    /// AppKit, so the caller can send the sample the router just ignored.
+    /// Sends one AppKit sample of game motion, in device counts, or doesn't,
+    /// depending on which source owes the host that movement.
+    ///
+    /// With no GameController mouse listed this is the router & nothing
+    /// else. With one, ``GameControllerSilence`` decides from when the sample
+    /// happened: GameController already sent it, AppKit owes it across a
+    /// handover, or GameController has gone quiet & AppKit takes over.
     ///
     /// While GameController is the source, the router discards every AppKit
-    /// sample as a duplicate of a delta GameController already sent, so a
-    /// GameController that stops delivering stops the mouse entirely. Measured
-    /// in front of a fullscreen game: the router read `g` and threw away about
-    /// 850 AppKit samples a second while the game's cursor sat where the click
-    /// had put it. A new stream chose GameController again and was just as
-    /// dead, and only relaunching Serval brought it back.
+    /// sample as a copy of a delta GameController already sent. Without the
+    /// fallback, a GameController that lists a mouse & stops delivering stops
+    /// the mouse in every stream until Serval is relaunched.
     ///
-    /// Judged only while Serval is the active app. GameController delivers to
-    /// the front app, so silence behind another app is expected, and falling
-    /// back there would drive a game from a background hover.
-    private func fellBackFromSilentGameController(
-        after outcome: PointerMotionRouter.SubmitOutcome,
-        deltaX: Double,
-        deltaY: Double
-    ) -> Bool {
-        guard let source = gameControllerMouse else { return false }
-        let delivered = source.statistics.deltasReceived
-        if gameControllerMouseIsSilent {
-            // GameController's handler counts a delta whether or not the
-            // router uses it, so it speaking again shows here.
-            if delivered - gameControllerDeltasWhenSilenced
-                >= Self.gameControllerRevivalDeltas {
-                gameControllerMouseIsSilent = false
-                ServalLog.event(.gameControllerMouseSilent,
-                                "GameController is delivering mouse movement again; games use it")
-                publishPointerPolicy()
+    /// Silence is judged only while Serval is the active app. GameController
+    /// delivers to the front app, so silence behind another app is expected,
+    /// & falling back there would drive a game from a background hover.
+    private func submitGameMotion(deltaX: Double,
+                                  deltaY: Double,
+                                  eventTime: TimeInterval) -> PointerMotionRouter.SubmitOutcome {
+        let policy = motionRouter.policy
+        guard policy.transport == .ordinary,
+              policy.deltaSource == .gameController || gameControllerSilence.isSilent,
+              let activity = gameControllerActivity else {
+            return motionRouter.submit(deltaX: deltaX, deltaY: deltaY, from: .appKit)
+        }
+        let neededEveryEvent = gameControllerSilence.needsEveryEvent
+        let verdict = gameControllerSilence.appKitSample(
+            deltaX: deltaX,
+            deltaY: deltaY,
+            eventTime: eventTime,
+            now: uptime,
+            activity: activity,
+            judgesSilence: appIsActive)
+        defer {
+            if gameControllerSilence.needsEveryEvent != neededEveryEvent {
+                applyMouseCoalescing(under: motionRouter.policy)
             }
-            return false
         }
-        guard deltaX != 0 || deltaY != 0 else { return false }
-        guard outcome == .ignored, appIsActive else {
-            gameControllerSilence.reset()
-            return false
+        switch verdict {
+        case .covered:
+            // Through the router while GameController is the source, so its
+            // ignored count still says how many copies there were.
+            guard policy.deltaSource == .gameController else { return .ignored }
+            return motionRouter.submit(deltaX: deltaX, deltaY: deltaY, from: .appKit)
+        case .send:
+            return motionRouter.submit(deltaX: deltaX, deltaY: deltaY, from: .appKit)
+        case .carry:
+            return motionRouter.submitCarried(deltaX: deltaX, deltaY: deltaY)
+        case .fellBack(let flip):
+            pendingSourceFlip = flip
+            publishPointerPolicy()
+            return motionRouter.submit(deltaX: flip.carriedX,
+                                       deltaY: flip.carriedY,
+                                       from: .appKit)
+        case .revived(let flip):
+            // Sent before the policy moves: this sample happened while AppKit
+            // was the source.
+            let outcome = motionRouter.submit(deltaX: deltaX,
+                                              deltaY: deltaY,
+                                              from: .appKit)
+            pendingSourceFlip = flip
+            publishPointerPolicy()
+            return outcome
         }
-        guard gameControllerSilence.appKitMoved(gameControllerDeltas: delivered,
-                                                at: uptime) else { return false }
-        gameControllerSilence.reset()
-        gameControllerMouseIsSilent = true
-        gameControllerDeltasWhenSilenced = delivered
-        ServalLog.event(.gameControllerMouseSilent,
-                        "GameController stopped delivering mouse movement while macOS kept reporting it; games use macOS mouse events")
-        publishPointerPolicy()
-        return true
     }
 
-    /// Deltas GameController has to deliver after going quiet before games go
-    /// back to it: 50 ms of a 1000 Hz mouse, 400 ms of the trackpad.
-    private static let gameControllerRevivalDeltas = 50
+    /// The device's own movement for one mouse event, in the counts
+    /// `GCMouseInput` reports, or nil when the event carries none.
+    ///
+    /// `NSEvent.deltaX` & `deltaY` are points after the system's tracking
+    /// speed & acceleration curve. `GCMouseInput`'s deltas aren't affected by
+    /// either, so a game fed those points would move a different distance
+    /// than the same game fed from GameController, & a handover between the
+    /// two would change the scale in the middle of a movement. The
+    /// unaccelerated movement rides the same event as two `CGEvent` fields,
+    /// which puts both sources in one unit.
+    ///
+    /// Nil when both fields are zero: an event built without them, or one
+    /// from a device that reports positions. The caller falls back to the
+    /// accelerated delta there, which is the only movement that event has.
+    ///
+    /// Read from an event AppKit hasn't merged. A merged event keeps the last
+    /// report's fields, not their sum; see ``coalescesMouseEvents(under:)``.
+    nonisolated static func unacceleratedMotion(
+        of event: NSEvent
+    ) -> (deltaX: Double, deltaY: Double)? {
+        guard let source = event.cgEvent else { return nil }
+        let deltaX = source.getDoubleValueField(.eventUnacceleratedPointerMovementX)
+        let deltaY = source.getDoubleValueField(.eventUnacceleratedPointerMovementY)
+        guard deltaX != 0 || deltaY != 0 else { return nil }
+        return (deltaX, deltaY)
+    }
 
     private func stopGameControllerMouse() {
         gameControllerMouse?.stop()
@@ -1611,28 +1865,21 @@ public final class StreamInputController {
     /// The source is kept across captures rather than rebuilt, so its delta and
     /// stray counts describe the session instead of the last capture.
     ///
-    /// The handler captures the router and the accumulator directly and never
+    /// The handler captures the router & its timing directly & never
     /// `self`. It runs on GameController's own queue, where a main-actor
     /// property is not reachable, and reaching for one would be the scheduling
     /// hop this whole path exists to remove.
     private func makeGameControllerMouse() -> GCMouseSource {
         GCMouseSource {
-            [router = motionRouter, sums = gameControllerDeltaYSum,
-             timing = gameControllerTiming] deltaX, deltaY in
+            [router = motionRouter, timing = gameControllerTiming] deltaX, deltaY in
             // Opened before the routing arithmetic and closed after the send, so
             // `work` covers everything this process does with a delta rather
             // than just the transport call.
             let started = timing.begin()
-            let routedY = StreamInputController.routedDeltaY(
-                fromGameController: deltaY)
-            let outcome = router.submit(deltaX: deltaX,
-                                        deltaY: routedY,
-                                        from: .gameController)
-            // Same rule as the AppKit half: count what the router acted on. A
-            // deferred sample belongs to a transport this source never feeds,
-            // and counting it would put motion in `gcDY` that `nsDY` has no
-            // matching entry for.
-            if outcome != .deferToMainActor { sums.add(routedY) }
+            _ = router.submit(deltaX: deltaX,
+                              deltaY: StreamInputController.routedDeltaY(
+                                  fromGameController: deltaY),
+                              from: .gameController)
             timing.finish(started)
         }
     }
@@ -1683,34 +1930,59 @@ public final class StreamInputController {
     /// arms a rebase, and hands Windows an absolute position: the window under
     /// the pointer jumps back and the phantom delta that follows ends the drag.
     /// Windows' own modal window-move loop clips the cursor, so a title-bar drag
-    /// reports `cursorClipped` for a sample or two and took that path every
-    /// single time — which is why dragging a window was the one drag that did
-    /// not work, and only in Default pointer mode, the only mode that rebases.
+    /// reports `cursorClipped` for a sample or two and would take that path on
+    /// every such drag, and only in Default pointer mode, the only mode that
+    /// rebases.
     /// Every other cursor transition in this file already refuses while a
     /// button is down.
+    ///
+    /// A movement under way holds it too, in one direction. Game motion is
+    /// device counts & desktop motion is accelerated points over the viewport,
+    /// so a switch in the middle of a movement changes how far the rest of it
+    /// goes. Toward the desktop the switch waits for the first sample after
+    /// ``motionPauseSeconds`` without one, or the first host report after
+    /// such a pause: relative motion on a visible desktop is correct, only
+    /// host-accelerated, so waiting costs nothing. Toward the game it doesn't
+    /// wait. A game that hides the cursor in the middle of a movement reads
+    /// raw input from that moment, & positions sent to it until the hand
+    /// paused would be misread, so that switch is taken at once & logged.
     private func reconcileCursorSyncMotionChange(
         previouslyUsedNormalizedMotion: Bool
     ) {
         let usesNormalizedMotion = hostStateAllowsNormalizedMotion
-        guard pressedMouseButtons.isEmpty,
-              windowServerPressedMouseButtons == 0 else {
+        let installed = deferredMotionPathTransport ?? previouslyUsedNormalizedMotion
+        let buttonIsDown = !pressedMouseButtons.isEmpty
+            || windowServerPressedMouseButtons != 0
+        let movementIsHeld = usesNormalizedMotion && !installed
+            && isCapturing && movementIsUnderWay
+        guard !buttonIsDown, !movementIsHeld else {
             if usesNormalizedMotion != previouslyUsedNormalizedMotion,
                deferredMotionPathTransport == nil {
                 deferredMotionPathTransport = previouslyUsedNormalizedMotion
-                cursorSync.note("motion-path deferred installed=\(previouslyUsedNormalizedMotion ? "normalized" : "relative")")
+                deferredMotionPathSince = uptime
+                cursorSync.note("motion-path deferred installed=\(previouslyUsedNormalizedMotion ? "normalized" : "relative") for=\(buttonIsDown ? "button" : "movement")")
             }
             return
         }
         // What a drag held back is the transport that stayed installed for the
         // whole gesture, not the state one packet ago: the host may have flipped
         // suppression several times while the button was down.
-        let installedMotion = deferredMotionPathTransport ?? previouslyUsedNormalizedMotion
+        let wasDeferred = deferredMotionPathTransport != nil
+        let deferredSince = deferredMotionPathSince
         deferredMotionPathTransport = nil
-        guard usesNormalizedMotion != installedMotion else { return }
+        deferredMotionPathSince = nil
+        guard usesNormalizedMotion != installed else { return }
+        if let deferredSince {
+            motionSwitchHeldFor = uptime - deferredSince
+        }
         pointerPipeline.resetRelativeMotionAsPosition()
         guard isCapturing else { return }
+        // A switch that waited starts from where the host cursor is now. The
+        // client cursor was seeded when the host state changed, & relative
+        // motion has moved the host cursor since without moving it.
         guard usesNormalizedMotion,
-              let point = cursorSync.clientCursorPosition else {
+              let point = (wasDeferred ? cursorSync.latestHostPosition : nil)
+                ?? cursorSync.clientCursorPosition else {
             beginLocalCursorCapture(at: nil)
             cursorSync.note("motion-path mode=relative")
             return
@@ -1719,6 +1991,21 @@ public final class StreamInputController {
         cursorSync.note("motion-path mode=normalized x=\(point.x) y=\(point.y)")
         synchronizeCursorAbsolutely(atTopLeft: point)
     }
+
+    /// Whether a relative sample moved within the last
+    /// ``motionPauseSeconds``. False when the clock reads earlier than the
+    /// sample, which only a test's clock does.
+    private var movementIsUnderWay: Bool {
+        let since = uptime - lastRelativeMotionEventTime
+        return since >= 0 && since < Self.motionPauseSeconds
+    }
+
+    /// The gap that separates two movements, measured from when the last
+    /// sample happened. macOS hands mouse events over once per refresh of the
+    /// main display, & a merged event is stamped with its first movement, so
+    /// behind a 60 Hz main display a hand that is still moving shows up to
+    /// 33 ms here. Fifty leaves a frame of room.
+    private static let motionPauseSeconds: TimeInterval = 0.05
 
     /// Establishes the single authoritative starting point for both pointer
     /// modes through Moonlight's normal absolute input packet. For Default
@@ -1768,19 +2055,25 @@ public final class StreamInputController {
             deltaY: pending.deferredDeltaY) {
             return
         }
+        // The ordinary relative packet is device counts, whichever path the
+        // replay takes to it.
         pointerPipeline.handleRelativeMotion(
-            deltaX: pending.deferredDeltaX,
-            deltaY: pending.deferredDeltaY)
+            deltaX: pending.deferredCountsX,
+            deltaY: pending.deferredCountsY)
     }
 
     private func deferMotionDuringBlockedEdgeReacquire(
         deltaX: Double,
-        deltaY: Double
+        deltaY: Double,
+        event: NSEvent
     ) -> Bool {
         guard var pending = pendingCursorCapture,
               pending.keepsCaptureActive else { return false }
+        let counts = Self.unacceleratedMotion(of: event) ?? (deltaX, deltaY)
         pending.deferredDeltaX += deltaX
         pending.deferredDeltaY += deltaY
+        pending.deferredCountsX += counts.deltaX
+        pending.deferredCountsY += counts.deltaY
         pendingCursorCapture = pending
         return true
     }
@@ -1797,9 +2090,12 @@ public final class StreamInputController {
     private func engage(at target: CursorCaptureTarget?) {
         guard !isCapturing else { return }
         // AppKit coalesces mouse-moved and mouse-dragged events by default.
-        // Capture needs the device-rate samples; release restores the default
-        // as soon as macOS owns the pointer again.
-        NSEvent.isMouseCoalescingEnabled = false
+        // Whether capture wants them merged depends on which source is sending
+        // what, so the publish below sets it. The value in force now is kept
+        // for the release to put back.
+        mouseCoalescingBeforeCapture = mouseCoalescing.isEnabled
+        mouseCoalescingApplied = nil
+        installedMotionLaw = nil
         isCapturing = true
 
         // Nothing tells an app that Mission Control has opened, so the watch
@@ -2173,6 +2469,10 @@ public final class StreamInputController {
         let pointerWasLoose = holdsLoosePointer
         relativeMotionRebase = nil
         deferredMotionPathTransport = nil
+        deferredMotionPathSince = nil
+        // Whatever a crossing held back is what carried the pointer out, or
+        // belongs to a capture that's ending.
+        motionRouter.discardWithheldMotion()
         pointerPipeline.resetRelativeMotionAsPosition()
         lastUncoveredProbe = nil
         lastBackgroundPointerEvent = nil
@@ -2226,10 +2526,17 @@ public final class StreamInputController {
         stopGameControllerMouse()
         releaseRemoteInput()
         isCapturing = false
-        // Coalescing goes back to the system default with the pointer: raw
-        // event rates are a capture-time need, not something to leave set on
-        // a freed cursor.
-        NSEvent.isMouseCoalescingEnabled = true
+        // A switch is a change inside one capture. The next capture's first
+        // law isn't one.
+        installedMotionLaw = nil
+        gameControllerSilence.reset()
+        // Coalescing is a process-wide setting, so it goes back to what it
+        // was before this capture with the pointer.
+        if let before = mouseCoalescingBeforeCapture {
+            mouseCoalescing.isEnabled = before
+            mouseCoalescingBeforeCapture = nil
+            mouseCoalescingApplied = nil
+        }
         cursor.release(atAppKitScreenPoint: resolvedCursorPoint)
         onCaptureChange?(false)
     }
@@ -2358,7 +2665,7 @@ public final class StreamInputController {
         // pinned this to ordinary relative must not resume here from a virtual
         // absolute cursor its own deltas left behind.
         guard usesCursorSynchronizedRelativeMotion,
-              let viewport = cursorCaptureViewportProvider?(),
+              let viewport = resolvedMotionViewport(),
               viewport.width > 0, viewport.height > 0,
               let motion = cursorSync.advanceNormalizedDesktopMotion(
                 deltaX: deltaX,
@@ -3306,12 +3613,34 @@ public final class StreamInputController {
                     cursorSync.note("relative-rebase held raw=(\(event.deltaX),\(event.deltaY)) debt=(\(rebase.deltaX),\(rebase.deltaY))")
                 }
             }
+            // A transport change that waited for this movement's predecessor
+            // to end is taken now, before this sample is routed, so the whole
+            // of the new movement goes out under one law.
+            if let installed = deferredMotionPathTransport,
+               event.timestamp - lastRelativeMotionEventTime >= Self.motionPauseSeconds,
+               pressedMouseButtons.isEmpty,
+               windowServerPressedMouseButtons == 0 {
+                reconcileCursorSyncMotionChange(
+                    previouslyUsedNormalizedMotion: installed)
+                publishPointerPolicy()
+            }
+            if deltaX != 0 || deltaY != 0 {
+                lastRelativeMotionEventTime = event.timestamp
+            }
             // A loose pointer's own position outranks the normalized
             // accumulator after an event gap, once this event's movement is
             // included on both sides of the comparison.
             if realignedLoosePointer(after: event,
                                      deltaX: deltaX,
                                      deltaY: deltaY) {
+                return nil
+            }
+            // GameController sent this movement as game motion before the
+            // transport left it. The main thread was behind, so the event is
+            // only arriving now, & sending it again under the new transport
+            // is the same distance twice in two units.
+            if gameControllerSilence.hasCovered(event.timestamp),
+               pointerTransport != .ordinary {
                 return nil
             }
             // A blocked fullscreen edge keeps local capture alive while a new
@@ -3321,7 +3650,7 @@ public final class StreamInputController {
             // the edge it just left. Retain the samples and replay them through
             // the resumed transport instead.
             if deferMotionDuringBlockedEdgeReacquire(
-                deltaX: deltaX, deltaY: deltaY) {
+                deltaX: deltaX, deltaY: deltaY, event: event) {
                 return nil
             }
             // A visible unrestricted desktop uses a normalized client cursor.
@@ -3331,6 +3660,13 @@ public final class StreamInputController {
                 deltaX: deltaX, deltaY: deltaY) {
                 return nil
             }
+            // From here the sample is game motion, & game motion is device
+            // counts from either source. The accelerated delta above stands in
+            // only for an event that carries no counts.
+            if let counts = Self.unacceleratedMotion(of: event) {
+                deltaX = counts.deltaX
+                deltaY = counts.deltaY
+            }
             // The ordinary relative packet, and the edge decision in front of
             // it, belong to the router. It answers from one atomic word instead
             // of from this actor's state, which is what lets a delta arriving on
@@ -3338,23 +3674,9 @@ public final class StreamInputController {
             // Everything the router does not own comes straight back here and
             // runs the chain below unchanged.
             let appKitStarted = appKitTiming.begin()
-            var outcome = motionRouter.submit(deltaX: deltaX,
-                                              deltaY: deltaY,
-                                              from: .appKit)
-            if fellBackFromSilentGameController(after: outcome,
-                                                deltaX: deltaX,
-                                                deltaY: deltaY) {
-                outcome = motionRouter.submit(deltaX: deltaX,
-                                              deltaY: deltaY,
-                                              from: .appKit)
-            }
-            // The AppKit half of the sign check. It counts the sample the
-            // router acted on, which is the same rule the GameController half
-            // uses, so the two sums always describe the same set of physical
-            // movements and comparing their signs means something. The delta is
-            // the rebased one: the parking discontinuity WindowServer folds in
-            // is an artefact of a warp GameController never sees.
-            if outcome != .deferToMainActor { appKitDeltaYSum.add(deltaY) }
+            let outcome = submitGameMotion(deltaX: deltaX,
+                                           deltaY: deltaY,
+                                           eventTime: event.timestamp)
             appKitTiming.finish(appKitStarted)
             // Drained whatever that outcome was. When this sample raised the
             // crossing, this is it being completed. When another source raised
@@ -3362,11 +3684,16 @@ public final class StreamInputController {
             // stops and the same physical movement always produces one of these
             // within a frame. With nothing to drain it costs one relaxed
             // exchange and no allocation.
-            if let crossing = motionRouter.takePendingEdgeCrossing(),
-               completeEdgeCrossing(crossing) {
-                return nil
+            if let crossing = motionRouter.takePendingEdgeCrossing() {
+                if completeEdgeCrossing(crossing) {
+                    return nil
+                }
+                // No handoff, so the outward motion the router held back for
+                // it is ordinary motion: this sample's, & every delta's that
+                // another source raised a crossing with since the last drain.
+                motionRouter.sendWithheldMotion()
             }
-            if outcome == .sent {
+            if outcome == .sent || outcome == .crossedEdge {
                 // Step 5 runs on this path too. It is the bout detector for the
                 // macOS 26 straggler throttle, and a sample the router sent is
                 // exactly as capable of being a straggler as one this actor
@@ -3397,7 +3724,7 @@ public final class StreamInputController {
                                                   deltaY: deltaY)
         case .absolute:
             guard let eventWindow = event.window ?? window,
-                  let viewport = cursorCaptureViewportProvider?(),
+                  let viewport = resolvedMotionViewport(),
                   viewport.width > 0, viewport.height > 0 else {
                 return nil
             }
@@ -3451,12 +3778,23 @@ public final class StreamInputController {
 
     private func handleScroll(_ event: NSEvent) -> NSEvent? {
         flushWithheldAlt(for: event.modifierFlags)
+        // A wheel's notch count is the event's raw delta, which acceleration
+        // doesn't scale. Axis 1 is vertical. A trackpad's deltas are already
+        // the distance, so its events aren't asked.
+        var wheelCountHorizontal = 0.0
+        var wheelCountVertical = 0.0
+        if !event.hasPreciseScrollingDeltas, let source = event.cgEvent {
+            wheelCountVertical = source.getDoubleValueField(.scrollWheelEventRawDeltaAxis1)
+            wheelCountHorizontal = source.getDoubleValueField(.scrollWheelEventRawDeltaAxis2)
+        }
         pointerPipeline.handleScroll(
             horizontal: event.scrollingDeltaX,
             vertical: event.scrollingDeltaY,
             precise: event.hasPreciseScrollingDeltas,
             phase: Self.gesturePhase(event.phase),
-            momentumPhase: Self.gesturePhase(event.momentumPhase))
+            momentumPhase: Self.gesturePhase(event.momentumPhase),
+            wheelCountHorizontal: wheelCountHorizontal,
+            wheelCountVertical: wheelCountVertical)
         return nil
     }
 
@@ -3813,43 +4151,73 @@ public final class StreamInputController {
         /// normalized cursor and produce the one-frame edge flash.
         var deferredDeltaX = 0.0
         var deferredDeltaY = 0.0
+        /// The same motion in device counts, for a replay that ends up on the
+        /// ordinary relative path.
+        var deferredCountsX = 0.0
+        var deferredCountsY = 0.0
     }
     private var pendingCursorCapture: PendingCursorCapture?
     /// The ordinary-relative delta source, built on the first capture and kept
     /// afterwards. Absolute and normalized cursor-sync motion still use AppKit.
     private var gameControllerMouse: GCMouseSource?
     private var gameControllerMouseObservers: [any NSObjectProtocol] = []
-    /// Set while GameController lists a mouse but has stopped delivering its
-    /// movement. See ``fellBackFromSilentGameController(after:deltaX:deltaY:)``.
-    private var gameControllerMouseIsSilent = false
-    private var gameControllerDeltasWhenSilenced = 0
+    /// Which source owes the host each sample of game motion while
+    /// GameController lists a mouse. See
+    /// ``submitGameMotion(deltaX:deltaY:eventTime:)``.
     private var gameControllerSilence = GameControllerSilence()
-    /// The two halves of the sign check. The AppKit one is only ever added to
-    /// from this actor; the GameController one from that source's own queue.
-    private let appKitDeltaYSum = DeltaSignAccumulator()
-    private let gameControllerDeltaYSum = DeltaSignAccumulator()
+    /// Whether the published policy has GameController sending ordinary
+    /// motion. Its edges are the handovers ``GameControllerSilence`` is told
+    /// about.
+    private var gameControllerSendsMotion = false
+    /// Test seam for GameController's deliveries. When set, GameController
+    /// counts as listing a mouse & this is what it has delivered. Nil in the
+    /// app.
+    var gameControllerActivityOverride: (() -> GCMouseActivity)?
+    /// The law motion last went out under in this capture, or nil before the
+    /// first sample path is published. See ``MotionLaw``.
+    private var installedMotionLaw: MotionLaw?
+    /// The handover about to be published, for the line that logs it.
+    private var pendingSourceFlip: GameControllerSilence.Flip?
+    /// How long the switch about to be published waited for a movement or a
+    /// drag to end, for the same line.
+    private var motionSwitchHeldFor: TimeInterval?
+    /// Test seam: every `INP-032` line, as it's logged. Nil in the app.
+    var onMotionSwitchLogged: ((String) -> Void)?
+    /// `NSEvent.timestamp` of the last relative sample that moved. A transport
+    /// change toward the desktop waits for a gap after it.
+    private var lastRelativeMotionEventTime: TimeInterval = 0
+    /// The process-wide coalescing setting as capture found it, & what this
+    /// capture last set it to.
+    private var mouseCoalescingBeforeCapture: Bool?
+    private var mouseCoalescingApplied: Bool?
+    private let mouseCoalescing: any MouseCoalescingSwitching
+    /// The streamed viewport as the motion path last resolved it. See
+    /// ``resolvedMotionViewport()``.
+    private var motionViewport: (rect: CGRect?, at: TimeInterval)?
     /// What each path cost, on the path itself. Named apart in the signpost
     /// stream so an Instruments trace shows which source produced an interval
     /// without having to read a counter to find out.
     private let appKitTiming = MotionSourceTiming(signpostName: "motion-appkit")
     private let gameControllerTiming = MotionSourceTiming(signpostName: "motion-gc")
     /// Edges the handoff gate has already refused for the host position now in
-    /// force, subtracted from what ``pinnedHostEdges`` publishes and cleared by
-    /// the next host state packet.
+    /// force, subtracted from what ``pinnedHostEdges`` publishes & cleared
+    /// when that position, the ownership generation or the window's geometry
+    /// changes.
     ///
     /// Without it a refused edge costs a crossing record and a main-actor drain
     /// on every delta for as long as the pointer pushes at it, and the fast
-    /// path sends nothing in between, because a crossing is raised instead of
-    /// motion. With it the refusal is paid once per host report and the deltas
-    /// between two reports are ordinary motion again. The gate's answer cannot
-    /// change in that window anyway: it is a function of the edge and the seam
-    /// point, and the seam point comes from the host position the report
-    /// carries.
+    /// path holds the outward motion back in between. With it the refusal is
+    /// paid once per host position & the deltas after it are ordinary motion
+    /// again. The gate's answer cannot change before then: it is a function of
+    /// the edge & the seam point, & the seam point comes from the host
+    /// position & the window.
     ///
     /// ``releaseAtTrackedRelativeEdge(deltaX:deltaY:)`` deliberately does not
-    /// consult this. It runs the gate itself on every sample, which is what it
-    /// did before the router existed and what it still does.
+    /// consult this. It runs the gate itself on every sample.
     private var refusedHandoffEdges: PointerMotionRouter.HostEdges = []
+    /// The host position & ownership generation those refusals were given for.
+    private var refusedHandoffPosition: CGPoint?
+    private var refusedHandoffGeneration: UInt32 = 0
     /// True for the length of one ``release(cursorAt:keepingCursorInPlace:)``.
     /// Only the published policy reads it: the main actor cannot observe its
     /// own release halfway through, but a delta arriving on another thread can.
@@ -3861,66 +4229,16 @@ public final class StreamInputController {
     /// When the debt above was armed, so it can stop being claimable. Read only
     /// while ``relativeMotionRebase`` is non-nil.
     private var relativeMotionRebaseArmedAt: TimeInterval = 0
-    /// The transport that stays installed while a held mouse button defers a
-    /// motion-path change, or nil when nothing is deferred. See
+    /// The transport that stays installed while a held mouse button or a
+    /// movement under way defers a motion-path change, or nil when nothing is
+    /// deferred. See
     /// ``reconcileCursorSyncMotionChange(previouslyUsedNormalizedMotion:)``.
     private var deferredMotionPathTransport: Bool?
+    /// When that deferral began, for the log line of the switch it delays.
+    private var deferredMotionPathSince: TimeInterval?
     /// The bound on that wait. See ``startCursorAcquireTimeout()``.
     private var cursorAcquireTimeout: Task<Void, Never>?
     private let hooks = InputHooks()
-}
-
-// MARK: - Delta sign check
-
-/// One second's signed `deltaY` from each of the two mouse paths, as the router
-/// receives them.
-///
-/// It exists to answer one question that no amount of reading the headers
-/// answers: whether `GCMouseInput` reports Y upward or downward. Both paths run
-/// on the same physical hand, so over a second of real motion their sums agree
-/// in sign when ``StreamInputController``'s inversion is right and disagree
-/// when it is not.
-public struct MotionDeltaSignSums: Sendable, Equatable {
-    public var appKit: Double
-    public var gameController: Double
-
-    public init(appKit: Double = 0, gameController: Double = 0) {
-        self.appKit = appKit
-        self.gameController = gameController
-    }
-}
-
-/// A signed sum both the main actor and a mouse handler on another thread can
-/// add to.
-///
-/// Fixed point at 1/1024, because there is no atomic add for a `Double` and a
-/// sum being read for its sign and its rough size does not need one. Off by
-/// default, so the mouse handler's cost while nobody is profiling is a relaxed
-/// load and a branch.
-final class DeltaSignAccumulator: Sendable {
-    private static let scale = 1024.0
-
-    private let total = Atomic<Int64>(0)
-    private let recording = Atomic<Bool>(false)
-
-    var isRecording: Bool {
-        get { recording.load(ordering: .relaxed) }
-        set { recording.store(newValue, ordering: .relaxed) }
-    }
-
-    func add(_ value: Double) {
-        guard recording.load(ordering: .relaxed), value.isFinite else { return }
-        let scaled = (value * Self.scale).rounded()
-        // A delta this large is not a hand, and trapping the input thread over
-        // a diagnostic would be the wrong way to find that out.
-        guard scaled.magnitude < Double(Int64.max) else { return }
-        total.wrappingAdd(Int64(scaled), ordering: .relaxed)
-    }
-
-    /// The sum since the last call, and a fresh window.
-    func take() -> Double {
-        Double(total.exchange(0, ordering: .relaxed)) / Self.scale
-    }
 }
 
 // MARK: - Cursor
@@ -3948,14 +4266,26 @@ struct RelativeMotionRebase: Sendable, Equatable {
     ///
     /// The question is geometric rather than per-axis, because the warp is one
     /// displacement: project the sample onto it and ask whether the sample
-    /// travelled at least as far along that direction. ``carriedSlack`` absorbs
-    /// real movement made *against* the warp inside the same event, which for a
+    /// travelled at least as far along that direction. The slack absorbs real
+    /// movement made *against* the warp inside the same event, which for a
     /// single sample of one hand is a few tens of points at most.
     func isCarried(byDeltaX deltaX: Double, deltaY: Double) -> Bool {
         let length = (self.deltaX * self.deltaX + self.deltaY * self.deltaY).squareRoot()
         guard length.isFinite, length > 0 else { return true }
         let along = (deltaX * self.deltaX + deltaY * self.deltaY) / length
-        return along + Self.carriedSlack >= length
+        return along + Self.slack(forDebtOfLength: length) >= length
+    }
+
+    /// How far short of the debt a sample may fall & still be carrying it.
+    ///
+    /// ``carriedSlack`` for a parking warp of ordinary size, & never more
+    /// than ``carriedSlackFraction`` of the debt. A flat 32 points is more
+    /// than a short debt's whole length, so any sample would claim it: a
+    /// 20-point debt would come off a 1-point nudge that never contained the
+    /// warp, & the cursor would jump 19 points the other way. Capped, a
+    /// sample has to travel at least half a debt's length along it.
+    static func slack(forDebtOfLength length: Double) -> Double {
+        min(carriedSlack, length * carriedSlackFraction)
     }
 
     /// Points. Comfortably larger than one sample of real hand movement, and
@@ -3963,6 +4293,11 @@ struct RelativeMotionRebase: Sendable, Equatable {
     /// was a 1-point sample against an 80-point debt, and the largest genuine
     /// shortfall was 2 points against a 29-point debt.
     static let carriedSlack = 32.0
+
+    /// The share of a debt the slack may reach. Half keeps the 2-point
+    /// shortfall against a 29-point debt claimed, with 14.5 points of slack,
+    /// & stops a sample shorter than half a debt from claiming it.
+    static let carriedSlackFraction = 0.5
 
     /// Seconds a debt keeps waiting once a sample has arrived that is not
     /// carrying it.
@@ -4137,6 +4472,29 @@ private struct NoopCursorCapture: CursorCapturing {
     func release(atAppKitScreenPoint point: CGPoint?) {}
 }
 
+// MARK: - Mouse coalescing
+
+/// AppKit's process-wide switch for merging queued mouse motion, behind a
+/// seam: a test that flipped the real one would change what every other test
+/// in the process observes.
+@MainActor
+protocol MouseCoalescingSwitching: AnyObject {
+    var isEnabled: Bool { get set }
+}
+
+private final class SystemMouseCoalescing: MouseCoalescingSwitching {
+    var isEnabled: Bool {
+        get { NSEvent.isMouseCoalescingEnabled }
+        set { NSEvent.isMouseCoalescingEnabled = newValue }
+    }
+}
+
+/// Remembers what it was set to & touches nothing. Starts on, as AppKit does.
+final class DetachedMouseCoalescing: MouseCoalescingSwitching {
+    var isEnabled = true
+    init() {}
+}
+
 // MARK: - System keyboard shortcuts
 
 /// The window server's global hotkey mode, owned separately so `deinit` can
@@ -4232,6 +4590,7 @@ private final class InputHooks: @unchecked Sendable {
     private var activationObserver: (any NSObjectProtocol)?
     private var resignKeyObserver: (any NSObjectProtocol)?
     private var becomeKeyObserver: (any NSObjectProtocol)?
+    private var geometryObservers: [any NSObjectProtocol] = []
 
     func install(monitorHandler: @escaping (NSEvent) -> NSEvent?,
                  deactivationHandler: @escaping @Sendable @MainActor () -> Void,
@@ -4264,8 +4623,24 @@ private final class InputHooks: @unchecked Sendable {
     /// into it.
     func observeWindow(_ window: NSWindow,
                        resignKey: @escaping @Sendable @MainActor () -> Void,
-                       becomeKey: @escaping @Sendable @MainActor () -> Void) {
+                       becomeKey: @escaping @Sendable @MainActor () -> Void,
+                       geometryChanged: @escaping @Sendable @MainActor () -> Void) {
         removeWindowObservers()
+        // Everything that changes where the window's content sits on screen.
+        // The motion path caches the viewport & drops it on any of these.
+        geometryObservers = [
+            NSWindow.didMoveNotification,
+            NSWindow.didResizeNotification,
+            NSWindow.didEndLiveResizeNotification,
+            NSWindow.didChangeScreenNotification,
+            NSWindow.didChangeBackingPropertiesNotification,
+            NSWindow.didEnterFullScreenNotification,
+            NSWindow.didExitFullScreenNotification
+        ].map { name in
+            NotificationCenter.default.addObserver(
+                forName: name, object: window, queue: .main
+            ) { _ in MainActor.assumeIsolated { geometryChanged() } }
+        }
         resignKeyObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didResignKeyNotification, object: window, queue: .main
         ) { _ in MainActor.assumeIsolated { resignKey() } }
@@ -4278,6 +4653,10 @@ private final class InputHooks: @unchecked Sendable {
     }
 
     func removeWindowObservers() {
+        for observer in geometryObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        geometryObservers.removeAll(keepingCapacity: true)
         if let resignKeyObserver {
             NotificationCenter.default.removeObserver(resignKeyObserver)
         }

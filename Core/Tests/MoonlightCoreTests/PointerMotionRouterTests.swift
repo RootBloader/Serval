@@ -117,6 +117,101 @@ import Testing
         #expect(crossing?.outwardDistance == 5)
     }
 
+    /// A cursor sliding down a pinned left edge while leaning into it. The
+    /// slide goes out at once, so it doesn't stop for as long as the main
+    /// actor takes to answer the crossing.
+    @Test func motionAlongAPinnedEdgeIsSentWhileTheOutwardPartWaits() {
+        let (router, sink) = makeRouter(
+            Policy(transport: .ordinary,
+                   deltaSource: .gameController,
+                   sensitivity: 2,
+                   hostEdges: [.left],
+                   generation: 7))
+
+        #expect(router.submit(deltaX: -5, deltaY: 3, from: .gameController) == .crossedEdge)
+        #expect(sink.events == [.relativeMotion(RelativePointerDelta(x: 0, y: 6))])
+        #expect(router.takePendingEdgeCrossing()?.edge == .left)
+
+        // More of the same before the main actor gets to it.
+        #expect(router.submit(deltaX: -2, deltaY: 1, from: .gameController) == .crossedEdge)
+        #expect(sink.events == [
+            .relativeMotion(RelativePointerDelta(x: 0, y: 6)),
+            .relativeMotion(RelativePointerDelta(x: 0, y: 2))
+        ])
+
+        // The handoff is refused: nothing is beside that edge. The push
+        // against it is ordinary motion after all, both samples' worth.
+        #expect(router.sendWithheldMotion())
+        #expect(sink.events.last == .relativeMotion(RelativePointerDelta(x: -14, y: 0)))
+        // Sent once.
+        #expect(!router.sendWithheldMotion())
+        #expect(sink.events.count == 3)
+    }
+
+    @Test func aCompletedHandoffDropsTheOutwardMotionItHeldBack() {
+        let (router, sink) = makeRouter(
+            Policy(transport: .ordinary,
+                   deltaSource: .appKit,
+                   sensitivity: 1,
+                   hostEdges: [.left]))
+
+        #expect(router.submit(deltaX: -9, deltaY: 0, from: .appKit) == .crossedEdge)
+        router.discardWithheldMotion()
+        #expect(!router.sendWithheldMotion())
+        #expect(sink.events.isEmpty)
+    }
+
+    /// Out of a corner both axes push at a clamped boundary, so both wait.
+    /// Only the axis that points back into the desktop is sent.
+    @Test func aCornerHoldsBackEveryOutwardAxis() {
+        let (router, sink) = makeRouter(
+            Policy(transport: .ordinary,
+                   deltaSource: .appKit,
+                   sensitivity: 1,
+                   hostEdges: [.right, .bottom]))
+
+        #expect(router.submit(deltaX: 4, deltaY: 6, from: .appKit) == .crossedEdge)
+        #expect(sink.events.isEmpty)
+        #expect(router.submit(deltaX: -3, deltaY: 6, from: .appKit) == .crossedEdge)
+        #expect(sink.events == [.relativeMotion(RelativePointerDelta(x: -3, y: 0))])
+
+        #expect(router.sendWithheldMotion())
+        #expect(sink.events.last == .relativeMotion(RelativePointerDelta(x: 4, y: 12)))
+    }
+
+    /// Held back as ordinary relative motion. A transport that has moved on
+    /// can't take it, & it doesn't wait for the next one that can.
+    @Test func withheldMotionIsDroppedWhenTheTransportHasChanged() {
+        let (router, sink) = makeRouter(
+            Policy(transport: .ordinary,
+                   deltaSource: .appKit,
+                   sensitivity: 1,
+                   hostEdges: [.top]))
+
+        #expect(router.submit(deltaX: 0, deltaY: -8, from: .appKit) == .crossedEdge)
+        router.publish(Policy(transport: .normalized, deltaSource: .appKit, sensitivity: 1))
+        #expect(!router.sendWithheldMotion())
+        router.publish(Policy(transport: .ordinary, deltaSource: .appKit, sensitivity: 1))
+        #expect(!router.sendWithheldMotion())
+        #expect(sink.events.isEmpty)
+    }
+
+    /// A sample the old source still owes the host passes the source gate,
+    /// & nothing else: it's routed under the policy in force.
+    @Test func aCarriedSampleIsSentWhateverTheAuthoritativeSource() {
+        let (router, sink) = makeRouter(
+            Policy(transport: .ordinary, deltaSource: .gameController, sensitivity: 2))
+
+        #expect(router.submit(deltaX: 3, deltaY: 0, from: .appKit) == .ignored)
+        #expect(router.submitCarried(deltaX: 3, deltaY: -1) == .sent)
+        #expect(sink.events == [.relativeMotion(RelativePointerDelta(x: 6, y: -2))])
+        #expect(router.submissionsSent == 1)
+
+        router.publish(Policy(transport: .normalized, deltaSource: .appKit, sensitivity: 2))
+        #expect(router.submitCarried(deltaX: 3, deltaY: -1) == .deferToMainActor)
+        #expect(sink.events.count == 1)
+    }
+
     @Test func inwardMotionFromAPinnedEdgeSendsNormally() {
         let (router, sink) = makeRouter(
             Policy(transport: .ordinary,

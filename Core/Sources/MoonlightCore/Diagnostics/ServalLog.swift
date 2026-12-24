@@ -125,24 +125,15 @@ public enum DiagnosticCode: String, Sendable {
 
     /// The HDR-auto decision, with everything it saw at the moment it decided.
     case hdrNegotiation = "HDR-R01"
-    /// A screen-parameter change, with the display's EDR reading. Coalesced:
-    /// macOS posts the notification at display refresh rate while headroom
-    /// ramps, so the line carries the settled reading and how many
-    /// notifications collapsed into it.
-    ///
-    /// `HDR-R02` is retired: it belonged to an EDR re-assert loop that was
-    /// removed, and reusing a shipped code would make two unrelated
-    /// conditions read alike in old logs.
-    case screenParametersChanged = "HDR-R03"
     /// A colour-path state change inside a stream, stamped with milliseconds
     /// since setup. Advanced Profiling only.
     case colorTransition = "HDR-T01"
-    /// A decoded-luma reading. Advanced Profiling only.
-    case colorLuma = "HDR-L01"
     /// The host pushed an HDR-mode change through `setHdrMode`.
     case hdrHostPush = "HDR-P01"
     /// The display peak Caracal Color sent with the launch request.
     case hdrPeak = "HDR-P02"
+    /// The SDR white level Caracal Color sent with the launch request.
+    case hdrWhite = "HDR-P03"
     /// HDR mastering metadata was read and accepted.
     case hdrMetadataAccepted = "HDR-M01"
     /// HDR metadata was rejected for zero mastering luminance.
@@ -313,11 +304,12 @@ public enum DiagnosticCode: String, Sendable {
     /// Logged only when the two rates actually differ, because the same cap on
     /// a single-rate setup costs nothing and is not worth a line.
     case inputRateGatedByMainDisplay = "INP-031"
-    /// GameController stopped delivering mouse movement while macOS kept
-    /// reporting it, so game input moved to macOS's mouse events; or it
-    /// started delivering again and game input moved back. See
-    /// `GameControllerSilence`.
-    case gameControllerMouseSilent = "INP-032"
+    /// Pointer motion changed source or unit inside one capture, with the
+    /// reason: GameController stopped delivering mouse movement or started
+    /// again, a GameController mouse appeared or went away, the host cursor
+    /// showed or hid, or the pointer mode changed. See
+    /// `StreamInputController.MotionLaw` & `GameControllerSilence`.
+    case pointerMotionSwitched = "INP-032"
     /// One of a controller's haptic motors could not be prepared when it
     /// connected, with the locality, the step that failed, and the error. That
     /// motor stays silent, and a pad with no working motor is reported to the
@@ -449,7 +441,6 @@ public enum DiagnosticCode: String, Sendable {
              .sessionKeyStoreFailed,
              .sessionSummaryStoreFailed,
              .hdrNegotiation,
-             .screenParametersChanged,
              .addressResolutionFailed,
              .addressNoTLSAnswer,
              .addressNoneAnswered,

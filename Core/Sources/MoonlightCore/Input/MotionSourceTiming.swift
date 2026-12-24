@@ -109,8 +109,7 @@ public final class MotionSourceTiming: Sendable {
     }
 
     /// The window since the last call, and a fresh one. Drained by the
-    /// once-a-second sampler and nobody else, the same rule
-    /// ``DeltaSignAccumulator/take()`` follows.
+    /// once-a-second sampler and nobody else.
     public func take() -> MotionSourceTimingSample {
         let count = deltas.exchange(0, ordering: .relaxed)
         let gapCount = gaps.exchange(0, ordering: .relaxed)

@@ -27,6 +27,35 @@ public struct GCMouseStatistics: Sendable, Hashable {
     }
 }
 
+/// When GameController last delivered, read without a lock by whoever has to
+/// compare it against another source's events.
+///
+/// The times are seconds since boot on the clock `NSEvent.timestamp` uses, so
+/// "did GameController deliver after this AppKit event happened" is one
+/// comparison. They're stamped when the handler runs, on its own queue, which
+/// doesn't wait for the main thread.
+public struct GCMouseActivity: Sendable, Equatable {
+    /// Deltas delivered while the source was running.
+    public var deltas: Int
+    /// When the newest delta arrived. Zero before the first.
+    public var lastDeltaAt: TimeInterval
+    /// When the first delta of the unbroken run the newest one belongs to
+    /// arrived. A pause longer than ``pause`` starts a new run.
+    public var runStartedAt: TimeInterval
+
+    /// The same 100 ms ``MotionSourceTiming`` reads as the hand coming off
+    /// the mouse.
+    public static let pause: TimeInterval = 0.1
+
+    public init(deltas: Int = 0,
+                lastDeltaAt: TimeInterval = 0,
+                runStartedAt: TimeInterval = 0) {
+        self.deltas = deltas
+        self.lastDeltaAt = lastDeltaAt
+        self.runStartedAt = runStartedAt
+    }
+}
+
 /// Reads unaccelerated mouse deltas from the GameController framework, the mouse
 /// sibling of ``GameControllerSource``.
 ///
@@ -64,10 +93,10 @@ public final class GCMouseSource: @unchecked Sendable {
     /// What the installed handler captures.
     ///
     /// It holds no reference back to the source, so a delta costs one strong
-    /// capture, two relaxed atomics, and the call. Capturing `self` weakly would
-    /// put a weak load on a path that runs a thousand times a second, and
-    /// reading a stored closure through a lock would put the mouse behind
-    /// whatever else wanted that lock.
+    /// capture, one clock read, four relaxed atomics, & the call. Capturing
+    /// `self` weakly would put a weak load on a path that runs a thousand times
+    /// a second, & reading a stored closure through a lock would put the
+    /// mouse behind whatever else wanted that lock.
     private final class Delivery: Sendable {
         private let forward: DeltaHandler
         /// Zero while stopped. Nonzero values identify one start/stop cycle so a
@@ -75,6 +104,14 @@ public final class GCMouseSource: @unchecked Sendable {
         private let session = Atomic<UInt64>(0)
         private let deltas = Atomic<Int>(0)
         private let strays = Atomic<Int>(0)
+        /// Uptime nanoseconds of the newest delta & of the first delta in its
+        /// run. `GCMouseInput` stamps nothing, so this is the only record of
+        /// when GameController delivered, & it's what lets a late AppKit
+        /// event be compared against the moment it happened.
+        private let lastDelta = Atomic<UInt64>(0)
+        private let runStart = Atomic<UInt64>(0)
+
+        private static let pauseNanoseconds = UInt64(GCMouseActivity.pause * 1_000_000_000)
 
         init(forward: @escaping DeltaHandler) {
             self.forward = forward
@@ -85,8 +122,24 @@ public final class GCMouseSource: @unchecked Sendable {
                 strays.wrappingAdd(1, ordering: .relaxed)
                 return
             }
+            // `CLOCK_UPTIME_RAW` is the clock behind `NSEvent.timestamp`.
+            let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+            let previous = lastDelta.exchange(now, ordering: .relaxed)
+            if now &- previous > Self.pauseNanoseconds {
+                runStart.store(now, ordering: .relaxed)
+            }
             deltas.wrappingAdd(1, ordering: .relaxed)
             forward(Double(deltaX), Double(deltaY))
+        }
+
+        /// Three loads, not one snapshot. A delta landing between them leaves
+        /// the reader one delta behind on one field, which every comparison
+        /// made with this tolerates.
+        func activity() -> GCMouseActivity {
+            GCMouseActivity(
+                deltas: deltas.load(ordering: .relaxed),
+                lastDeltaAt: Double(lastDelta.load(ordering: .relaxed)) / 1_000_000_000,
+                runStartedAt: Double(runStart.load(ordering: .relaxed)) / 1_000_000_000)
         }
 
         func begin(session: UInt64) {
@@ -157,6 +210,11 @@ public final class GCMouseSource: @unchecked Sendable {
         return GCMouseStatistics(deltasReceived: counts.deltas,
                                  deltasWhileStopped: counts.strays,
                                  attachedDevices: attachedDevices.load(ordering: .relaxed))
+    }
+
+    /// When deltas last arrived. See ``GCMouseActivity``.
+    public var activity: GCMouseActivity {
+        delivery.activity()
     }
 
     // MARK: Lifecycle
@@ -312,42 +370,253 @@ public final class GCMouseSource: @unchecked Sendable {
     }
 }
 
-/// Decides that GameController has stopped delivering a mouse's movement
-/// while AppKit is still reporting it.
+/// Decides which source sends each sample of game motion while GameController
+/// lists a mouse: that GameController has stopped delivering while AppKit is
+/// still reporting, that it has started again, & which of the two owes the
+/// host a sample that happened on one side of a handover & arrived on the
+/// other.
 ///
 /// GameController is chosen as the source because it lists a mouse, not
 /// because movement is arriving from it, so nothing else notices it going
-/// quiet. Silence here is a run of AppKit samples with movement, at least
-/// ``samples`` of them across at least ``span``, with no pause between two of
-/// them longer than ``span`` and no change in GameController's delta count
-/// throughout. A 1000 Hz mouse delivers about a hundred deltas in that span
-/// and the 125 Hz trackpad about twelve, so a live source cannot pass it.
+/// quiet.
+///
+/// ### Silence is judged on when things happened
+///
+/// The two sources reach this app at different delays. GameController's
+/// handler runs on its own queue within a millisecond of the device report.
+/// AppKit's event waits for the main thread, which a 240 fps decode can hold
+/// 100 ms behind. GameController's delta count compared against the moment
+/// an AppKit sample is *processed* would therefore read a stopped hand as a
+/// dead source: the count has stopped rising while the backlog of AppKit
+/// samples from before the stop is still draining, & the rest of that backlog
+/// would go to the host a second time.
+///
+/// So a sample is evidence only when GameController has delivered nothing
+/// since the sample's own `NSEvent.timestamp`. Silence is a run of those:
+/// at least ``samples`` of them, across at least ``span`` of event time, with
+/// no pause longer than ``longestPause`` between two & no GameController
+/// delta since the first. A stopped hand can't pass it, because every sample
+/// in its backlog is older than GameController's last delta. A live 1000 Hz
+/// mouse delivers about a hundred deltas in that span & the 125 Hz trackpad
+/// about twelve.
+///
+/// ### Nothing is sent twice or dropped at a handover
+///
+/// The run's movement was ignored while it was being judged, so the fallback
+/// hands all of it back as one delta. From then on AppKit owns every sample
+/// newer than GameController's last delta, & nothing older: that part
+/// GameController sent.
+///
+/// The way back is timed, not counted: fifty deltas are 6 ms of an 8 kHz
+/// mouse & 400 ms of a 125 Hz trackpad. GameController returns once it has
+/// delivered for ``revivalSpan`` without a pause & is delivering the
+/// movement AppKit is reporting now. AppKit keeps every sample that happened up
+/// to the moment GameController took over, because GameController's copies of
+/// those were dropped while it had no authority.
+///
+/// Both sources send device counts (see
+/// ``StreamInputController/unacceleratedMotion(of:)``), so a handover changes
+/// who sends & not how far a movement goes.
 struct GameControllerSilence {
     static let span: TimeInterval = 0.1
     static let samples = 8
+    /// The longest gap between two samples of one run, in event time. Wider
+    /// than ``span`` because AppKit merges queued motion into one event while
+    /// GameController is the source, & a main thread 200 ms behind then
+    /// delivers one sample per stall.
+    static let longestPause: TimeInterval = 0.25
+    /// How long GameController has to deliver without a pause before games go
+    /// back to it. Six deltas of a 125 Hz trackpad, 400 of an 8 kHz mouse.
+    static let revivalSpan: TimeInterval = 0.05
+    /// Fewer than this is a stray, whatever time it spans.
+    static let revivalDeltas = 3
+    /// How far behind an AppKit sample GameController's newest delta may be
+    /// & still count as delivering that movement: two reports of a 125 Hz
+    /// device, with room for its handler queue.
+    static let revivalCurrency: TimeInterval = 0.02
 
-    private var deltas: Int?
-    private var start: TimeInterval = 0
-    private var last: TimeInterval = 0
-    private var count = 0
-
-    /// One AppKit sample with movement, and GameController's delta count at
-    /// the time. True once the run is long enough to call it silence.
-    mutating func appKitMoved(gameControllerDeltas: Int, at now: TimeInterval) -> Bool {
-        if deltas != gameControllerDeltas || now - last > Self.span {
-            deltas = gameControllerDeltas
-            start = now
-            last = now
-            count = 1
-            return false
-        }
-        last = now
-        count += 1
-        return count >= Self.samples && now - start >= Self.span
+    /// What one handover looked like, for its log line.
+    struct Flip: Equatable {
+        /// How far behind the main thread was: the gap between the sample
+        /// that decided it happening & being processed.
+        var mainLateness: TimeInterval
+        /// AppKit samples in the silent run, or sent while GameController was
+        /// away.
+        var appKitSamples: Int
+        /// GameController deltas since the run began (zero by definition), or
+        /// since it went silent.
+        var gameControllerDeltas: Int
+        var gameControllerDeltasInAll: Int
+        /// Event time the run covered, or how long GameController has been
+        /// delivering.
+        var span: TimeInterval
+        /// The run's summed movement, which the fallback sends. Zero on the
+        /// way back.
+        var carriedX = 0.0
+        var carriedY = 0.0
     }
 
+    /// What the AppKit path does with one sample of game motion.
+    enum Verdict: Equatable {
+        /// GameController sent this movement, or will. Send nothing.
+        case covered
+        /// AppKit is the source. Send the sample.
+        case send
+        /// GameController is the source again, but this sample happened
+        /// before it took over. Send it past the source gate.
+        case carry
+        /// GameController went silent. Move to AppKit & send the run's
+        /// summed movement, this sample included.
+        case fellBack(Flip)
+        /// GameController is delivering again. Send this sample, then move
+        /// back.
+        case revived(Flip)
+    }
+
+    /// Set while GameController lists a mouse but isn't delivering its
+    /// movement.
+    private(set) var isSilent = false
+
+    /// Whether the next samples have to arrive one per device report.
+    ///
+    /// AppKit merges queued motion while GameController is the source, & a
+    /// merged event's unaccelerated movement is its last report's alone, so a
+    /// run summed from merged events would hand back a fraction of the
+    /// distance. True from the second sample of a run, & after a takeover
+    /// until the samples AppKit still owes have drained.
+    var needsEveryEvent: Bool {
+        (run?.count ?? 0) >= 2 || awaitsCarry
+    }
+
+    private struct Run {
+        var first: TimeInterval
+        var last: TimeInterval
+        var count = 1
+        var sumX: Double
+        var sumY: Double
+    }
+
+    private var run: Run?
+    /// GameController sent everything up to here. An AppKit sample at or
+    /// before it is a copy.
+    private var coveredUntil: TimeInterval = 0
+    /// AppKit owes the host every sample up to here, GameController
+    /// everything after.
+    private var appKitOwnsUntil: TimeInterval = 0
+    private var awaitsCarry = false
+    private var silencedAt: TimeInterval = 0
+    private var deltasWhenSilenced = 0
+    private var samplesWhileSilent = 0
+
+    /// Whether GameController already sent the movement an event stamped
+    /// `eventTime` carries.
+    func hasCovered(_ eventTime: TimeInterval) -> Bool {
+        eventTime > 0 && eventTime <= coveredUntil
+    }
+
+    /// One AppKit sample of game motion, in device counts, stamped with when
+    /// it happened (`eventTime`) & when it's being processed (`now`).
+    ///
+    /// `judgesSilence` is false while Serval isn't the active app:
+    /// GameController delivers to the front app, so silence behind another
+    /// one is expected.
+    mutating func appKitSample(deltaX: Double,
+                               deltaY: Double,
+                               eventTime: TimeInterval,
+                               now: TimeInterval,
+                               activity: GCMouseActivity,
+                               judgesSilence: Bool) -> Verdict {
+        // An event with no stamp happened when it was processed, as far as
+        // anything here can tell.
+        let happened = eventTime > 0 ? eventTime : now
+        if happened <= coveredUntil { return .covered }
+
+        if isSilent {
+            samplesWhileSilent += 1
+            let since = max(activity.runStartedAt, silencedAt)
+            if activity.lastDeltaAt - since >= Self.revivalSpan,
+               activity.deltas - deltasWhenSilenced >= Self.revivalDeltas,
+               activity.lastDeltaAt >= happened - Self.revivalCurrency {
+                isSilent = false
+                run = nil
+                gameControllerTookOver(at: now)
+                return .revived(Flip(
+                    mainLateness: max(now - happened, 0),
+                    appKitSamples: samplesWhileSilent,
+                    gameControllerDeltas: activity.deltas - deltasWhenSilenced,
+                    gameControllerDeltasInAll: activity.deltas,
+                    span: activity.lastDeltaAt - since))
+            }
+            return .send
+        }
+
+        if happened <= appKitOwnsUntil { return .carry }
+        awaitsCarry = false
+
+        guard judgesSilence else {
+            run = nil
+            return .covered
+        }
+        guard deltaX != 0 || deltaY != 0 else { return .covered }
+        // GameController has delivered since this sample happened, so it's
+        // alive, whatever its count did while this sample waited.
+        guard activity.lastDeltaAt < happened else {
+            run = nil
+            return .covered
+        }
+
+        if var current = run, activity.lastDeltaAt < current.first {
+            // A straggler from before the run is evidence of nothing new.
+            guard happened >= current.last else { return .covered }
+            if happened - current.last <= Self.longestPause {
+                current.last = happened
+                current.count += 1
+                current.sumX += deltaX
+                current.sumY += deltaY
+                run = current
+                guard current.count >= Self.samples,
+                      happened - current.first >= Self.span else { return .covered }
+                isSilent = true
+                run = nil
+                silencedAt = now
+                deltasWhenSilenced = activity.deltas
+                samplesWhileSilent = 0
+                coveredUntil = max(coveredUntil, activity.lastDeltaAt)
+                return .fellBack(Flip(
+                    mainLateness: max(now - happened, 0),
+                    appKitSamples: current.count,
+                    gameControllerDeltas: 0,
+                    gameControllerDeltasInAll: activity.deltas,
+                    span: happened - current.first,
+                    carriedX: current.sumX,
+                    carriedY: current.sumY))
+            }
+        }
+        run = Run(first: happened, last: happened, sumX: deltaX, sumY: deltaY)
+        return .covered
+    }
+
+    /// GameController became the sender at `now`, for any reason: it revived,
+    /// a mouse connected, or the transport came back to ordinary motion.
+    /// AppKit still owes whatever happened before.
+    mutating func gameControllerTookOver(at now: TimeInterval) {
+        appKitOwnsUntil = max(appKitOwnsUntil, now)
+        awaitsCarry = true
+        run = nil
+    }
+
+    /// GameController stopped being the sender, having sent everything up to
+    /// its newest delta.
+    mutating func gameControllerStopped(lastDeltaAt: TimeInterval) {
+        coveredUntil = max(coveredUntil, lastDeltaAt)
+        awaitsCarry = false
+        run = nil
+    }
+
+    /// Drops the run being judged, for a capture that ended. What each source
+    /// owns is kept: it's stated in event time, which a new capture doesn't
+    /// change.
     mutating func reset() {
-        deltas = nil
-        count = 0
+        run = nil
     }
 }

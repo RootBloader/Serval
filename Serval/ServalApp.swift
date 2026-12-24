@@ -11,7 +11,60 @@ private enum ServalRuntime {
     static let model = AppModel.makeLive()
 }
 
+/// The process entry point, ahead of SwiftUI's own.
+///
+/// `ServalApp.main()` creates `NSApplication`: `NSApp` is still nil here & in
+/// `ServalApp.init()`. This is the earlier of the two, & none of the app's
+/// stored properties is initialised before it, so a default that AppKit reads
+/// while it starts is registered here.
 @main
+enum ServalMain {
+    static func main() {
+        UnsyncedEvents.registerIfEnabled()
+        ServalApp.main()
+    }
+}
+
+/// The switch for taking mouse events off the display's refresh.
+///
+/// An app built with the macOS 26 SDK or later gets an event loop synchronised
+/// to the main display, so `mouseMoved` & `mouseDragged` arrive once per
+/// refresh: 16.7 ms apart at 60 Hz against 4.2 ms at 240 Hz, whatever the
+/// mouse reports. SDL's fix (pull request 16542) registers
+/// `NSApplicationUpdateCycleEnabled` as false before `NSApplication` exists.
+/// Apple doesn't document the key.
+///
+/// On unless `input.unsyncedEvents` is false, & read once per launch:
+///
+///     defaults write com.rootbloader.serval input.unsyncedEvents -bool false
+///
+/// Registered, not written, so it leaves nothing in the preferences file.
+enum UnsyncedEvents {
+    static let switchKey = "input.unsyncedEvents"
+    static let appKitKey = "NSApplicationUpdateCycleEnabled"
+
+    /// Whether this launch registered the opt-out.
+    private(set) static var isRegistered = false
+
+    static func registerIfEnabled() {
+        let defaults = UserDefaults.standard
+        // Writing the switch as false is the way back if an AppKit release
+        // changes what the key does.
+        guard defaults.object(forKey: switchKey) as? Bool ?? true else { return }
+        defaults.register(defaults: [appKitKey: false])
+        isRegistered = true
+    }
+
+    /// One line for the app log. The value is the one AppKit finds, so the
+    /// AppKit key written directly with `defaults write` shows here too.
+    static var launchLine: String {
+        let value = (UserDefaults.standard.object(forKey: appKitKey) as? Bool)
+            .map { $0 ? "true" : "false" } ?? "unset"
+        return "\(switchKey) \(isRegistered ? "on" : "off"): "
+            + "\(appKitKey)=\(value)"
+    }
+}
+
 struct ServalApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var preferences = ServalRuntime.preferences
@@ -139,7 +192,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.appearance = NSAppearance(named: .darkAqua)
 
         showMainWindow()
-        watchScreenParameters()
 
         // The Crate drive: its socket, and the cleanup of anything an earlier
         // run left behind, which after a force quit is a stale socket file and
@@ -263,111 +315,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 SettingsWindowRegistry.closeWithMainWindow()
             }
         }
-    }
-
-    /// How many screen-parameter changes this run has seen. Read into every
-    /// negotiation record, so a breadcrumb says whether the app had been told
-    /// anything about the display before it decided about HDR.
-    static private(set) var screenParameterChanges = 0
-
-    private var screenParameterObserver: (any NSObjectProtocol)?
-
-    /// How long the notifications must stop for before the reading is written.
-    ///
-    /// macOS posts `didChangeScreenParametersNotification` once per frame while
-    /// EDR headroom ramps, so an unthrottled line per notification is a line
-    /// every 15 to 17 ms. Measured, that was 738 of the 907 lines in the app
-    /// log, 81% of the file, and 807 of 1,314 unified-log lines in a
-    /// twenty-minute window.
-    ///
-    /// The collapse in `DiagnosticsLog` cannot help here: consecutive readings
-    /// differ in the fourth decimal, so no two lines are ever identical. What is
-    /// worth recording is where the ramp settled and how far it travelled, which
-    /// is what one trailing-edge line says.
-    private static let screenSettleDelay = Duration.milliseconds(250)
-
-    /// Notifications seen since the last line was written.
-    private var screenChangesPending = 0
-    /// The one settle task for the current burst, and the deadline it waits
-    /// for. Re-arming moves the deadline instead of replacing the task.
-    private var screenSettleTask: Task<Void, Never>?
-    private var screenSettleDeadline: ContinuousClock.Instant = .now
-
-    /// Logs the display's extended-range reading once each time the screen
-    /// parameters settle. **Advanced Profiling only**, and nothing outside this
-    /// logging reads it.
-    ///
-    /// - `potential` tracks the System Settings HDR switch. A freshly launched
-    ///   process reads 9.9349 with HDR on and exactly 1.0000 with it off, on
-    ///   the same display.
-    /// - Switching HDR off posts the notification but does not move the values.
-    ///   Serval logged "settled after 2 notifications" with `potential`
-    ///   unchanged at 9.9349 across an HDR-off toggle.
-    ///
-    /// A plain AppKit process behaves identically: it sees the off-to-on
-    /// transition immediately and does not see on-to-off at all. macOS reports
-    /// headroom becoming available and not headroom being withdrawn, and the
-    /// direction it misses is the harmless one — a stale "HDR available" costs
-    /// a wrong request that still shows a correct SDR picture (with Caracal
-    /// Color on, HDR highlights above white are cut off), while the
-    /// direction that would cost a user their HDR works.
-    private func watchScreenParameters() {
-        guard StreamPreferences.shared.advancedProfiling else { return }
-        screenParameterObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.didChangeScreenParametersNotification,
-            object: nil, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                Self.screenParameterChanges += 1
-                self?.noteScreenChange()
-            }
-        }
-        Self.logScreenReading("at launch", collapsed: 0)
-    }
-
-    /// Counts one notification and pushes the settle deadline out, so the line
-    /// lands once the burst stops rather than once per frame of it.
-    ///
-    /// One timer for the whole burst, re-armed by moving a deadline, rather
-    /// than a fresh `Task` per notification. macOS posts this once per frame
-    /// while EDR headroom ramps: a single ramp is 116 to 120 notifications, so
-    /// a burst would mean that many task allocations and cancellations on the
-    /// main actor. Measured that way, every main-thread stall of 50 ms or more
-    /// in a five-minute session — 22 of them, worst 97.9 ms — fell inside one
-    /// of these bursts.
-    @MainActor
-    private func noteScreenChange() {
-        screenChangesPending += 1
-        screenSettleDeadline = .now + Self.screenSettleDelay
-        guard screenSettleTask == nil else { return }
-        screenSettleTask = Task { [weak self] in
-            while let deadline = self?.screenSettleDeadline, .now < deadline {
-                try? await Task.sleep(until: deadline)
-            }
-            guard let self else { return }
-            self.screenSettleTask = nil
-            let collapsed = self.screenChangesPending
-            self.screenChangesPending = 0
-            Self.logScreenReading("screen parameters settled", collapsed: collapsed)
-        }
-    }
-
-    /// One line per settled reading, in the same shape the negotiation
-    /// breadcrumb uses, so the two can be compared directly.
-    ///
-    /// - Parameter collapsed: how many notifications this line stands for.
-    static func logScreenReading(_ occasion: String, collapsed: Int) {
-        let readings = NSScreen.screens.map { screen in
-            String(format: "%@ current=%.4f potential=%.4f reference=%.4f",
-                   screen.localizedName,
-                   screen.maximumExtendedDynamicRangeColorComponentValue,
-                   screen.maximumPotentialExtendedDynamicRangeColorComponentValue,
-                   screen.maximumReferenceExtendedDynamicRangeColorComponentValue)
-        }
-        let burst = collapsed > 1 ? " after \(collapsed) notifications" : ""
-        ServalLog.event(.screenParametersChanged,
-                      "\(occasion)\(burst) (\(screenParameterChanges) so far): "
-                      + readings.joined(separator: " | "))
     }
 
     /// Where `serval://` URLs arrive, rather than a SwiftUI `onOpenURL` on the

@@ -176,8 +176,8 @@ public final class CursorSyncCoordinator {
     }
 
     public var enabled = true
-    /// Detailed packet tracing is enabled only by Advanced Profiling. The
-    /// normal stream keeps counters, never a per-packet history.
+    /// Traces each ownership change & where the pointer landed. Advanced
+    /// Profiling only. Host position packets are counted, never traced.
     public var detailedDiagnostics = false
     public var onSend: ((CursorSyncPacket) -> Void)?
     public var onTransition: ((CursorSyncOwnership) -> Void)?
@@ -258,7 +258,6 @@ public final class CursorSyncCoordinator {
         lastHostSequence = packet.sequence
         retainHostState(packet)
         reportsReceived &+= 1
-        record("position gen=\(packet.generation) seq=\(packet.sequence) x=\(packet.x) y=\(packet.y) flags=\(packet.flags)")
         if packet.flags & CursorSyncFlags.handoffSuppressed != 0 {
             suppressForGame()
         } else if handoffSuppressed {
@@ -399,9 +398,9 @@ public final class CursorSyncCoordinator {
     }
 
     /// The message is an autoclosure so a disabled trace costs no string. With
-    /// Advanced Profiling off, which is the default, every host position packet
-    /// was otherwise interpolating a line on the main actor and throwing it
-    /// away. ``ColorTape/note(_:_:atNanoseconds:)`` does the same thing for the
+    /// Advanced Profiling off, which is the default, a line would otherwise be
+    /// interpolated on the main actor and thrown away.
+    /// ``ColorTape/note(_:_:atNanoseconds:)`` does the same thing for the
     /// colour path.
     private func record(_ message: @autoclosure () -> String) {
         guard detailedDiagnostics else { return }
