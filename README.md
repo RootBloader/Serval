@@ -46,7 +46,7 @@ Two extras are off until you turn them on, under Settings > Extensions: the [Cra
 
 Caracal builds a virtual display for each stream. That's why a stream can run at a size and refresh rate the PC's monitor doesn't have, or on a PC with no monitor.
 
-VideoToolbox decodes the video. V-Sync, off by default, paces frames against the display. Audio is Opus in stereo, 5.1 or 7.1, decoded with NEON code chosen at compile time.
+VideoToolbox decodes the video. V-Sync, on by default, paces frames against the display. Audio is Opus in stereo, 5.1 or 7.1, decoded with NEON code chosen at compile time.
 
 ## Window and shortcuts
 
