@@ -1644,6 +1644,46 @@ final class AppModel {
         Task { await controller.begin() }
     }
 
+    /// Plays the saved clip in the stream window as if a host were sending it.
+    func playClip(startInFullscreen: Bool? = nil) async throws -> StreamClip {
+        let preferences = StreamPreferences.shared
+        guard preferences.advancedProfiling else { throw ServalIntentError.needsAdvancedProfiling }
+        guard activeStream == nil else { throw ServalIntentError.alreadyStreaming }
+        guard StreamClip.isSaved else { throw ServalIntentError.noClip }
+        let clip = try await Task.detached { try StreamClip(contentsOf: StreamClip.defaultURL) }.value
+        await streamTeardown?.value
+        guard activeStream == nil else { throw ServalIntentError.alreadyStreaming }
+
+        let plan = StreamController.LaunchPlan(
+            // Never contacted. The controller holds a client either way.
+            client: NvHTTPClient(address: HostAddress(host: "127.0.0.1"),
+                                 credentials: nil, pinnedServerCertDER: nil),
+            settings: StreamSettings(width: clip.width, height: clip.height,
+                                     fps: clip.framesPerSecond,
+                                     supportedVideoFormats: clip.format,
+                                     requestsHDR: !clip.format.isDisjoint(with: .any10Bit)),
+            networkScope: .local, bitrateScope: .local, bitrateIsAutomatic: false,
+            initialRoute: nil, display: preferences.streamDisplay())
+        let controller = StreamController(host: HostRecord(name: "Saved Clip"), plan: plan,
+                                          clip: clip, startInFullscreen: startInFullscreen)
+        controller.onHoldStopStream = { [weak self] in
+            self?.endStream(stopHostSession: true)
+        }
+        browserFrameNeedsReset = true
+        activeStream = controller
+        Task { await controller.begin() }
+        return clip
+    }
+
+    /// Saves the next few seconds of the running stream for ``playClip(startInFullscreen:)``.
+    func recordClip(seconds: Int = 5) async throws -> StreamClip {
+        guard StreamPreferences.shared.advancedProfiling else {
+            throw ServalIntentError.needsAdvancedProfiling
+        }
+        guard let stream = activeStream else { throw ServalIntentError.noActiveStream }
+        return try await stream.recordClip(seconds: seconds)
+    }
+
     /// What a start has to learn before it sends the host anything, run by the
     /// controller with its connecting screen up. Nil when no address answered,
     /// which the controller reports as a failed start.
@@ -1733,15 +1773,12 @@ final class AppModel {
     /// stream started on a laptop panel and reconnected after the window has
     /// moved to an ultrawide asks for the ultrawide's size, refresh and HDR,
     /// and anything changed in Settings since the last attempt comes with it.
-    /// V-Sync is the exception: the renderer was built for the first attempt's
-    /// setting and keeps it.
     private func replan(_ plan: StreamController.LaunchPlan, for host: HostRecord,
                         display: StreamPreferences.StreamDisplay) -> StreamController.LaunchPlan {
         var replanned = plan
         replanned.settings = streamSettings(for: host, scope: plan.networkScope,
                                             bitrateScope: plan.bitrateScope,
                                             display: display)
-        replanned.settings.vSyncEnabled = plan.settings.vSyncEnabled
         replanned.bitrateIsAutomatic = StreamPreferences.shared
             .bitrateIsAutomatic(for: plan.bitrateScope)
         replanned.display = display
@@ -1758,7 +1795,7 @@ final class AppModel {
             existing.cancel()
         }
         probeGenerations[ending, default: 0] &+= 1
-        record(.checking, for: ending)
+        if !stream.isPlayingClip { record(.checking, for: ending) }
 
         let teardown = stream.stop(stopHostSession: stopHostSession)
         activeStream = nil
@@ -1861,18 +1898,12 @@ final class AppModel {
                 // clearly engaged, because CGDisplayCopyColorSpace returns the
                 // monitor's Display P3 profile rather than an HDR colour space.
                 "csIsHDR": (targetScreen?.displayID).map { CGDisplayCopyColorSpace($0).isHDR() } ?? false,
-                // Kept because a stale reading is still possible in one direction.
-                // macOS reports headroom becoming available promptly and does not
-                // report it being withdrawn, so a session that began with HDR on
-                // and had it switched off mid-run reads the old value with a
-                // non-zero count here. That direction is harmless — the stream
-                // asks for HDR and macOS tone-maps it back to a correct SDR
-                // picture — but this is what identifies it in a log.
-                "screenChanges": AppDelegate.screenParameterChanges,
                 "csName": (targetScreen?.displayID).flatMap { CGDisplayCopyColorSpace($0).name as String? } ?? "nil",
-                // The SDR white level Caracal Color asks the host for in HDR.
+                // The SDR white level Caracal Color asks the host for in HDR,
+                // as this screen's brightness stands now. `HDR-P03` has the
+                // one the launch sent.
                 "sdrWhiteNits": preferences.caracalColorWhiteLevel(
-                    requestsHDR: preferences.hdrMode != .off) ?? 0,
+                    requestsHDR: preferences.hdrMode != .off, screen: targetScreen)?.nits ?? 0,
             ])
         }
         let negotiation = VideoFormatNegotiation.request(
@@ -1908,8 +1939,7 @@ final class AppModel {
                               supportedVideoFormats: negotiation.formats.isEmpty ? .h264 : negotiation.formats,
                               clientRefreshRateX100: refreshHz * 100,
                               streamingRemotely: scope == .remote ? .remote : .local,
-                              requestsHDR: negotiation.hdr,
-                              vSyncEnabled: preferences.vSyncEnabled)
+                              requestsHDR: negotiation.hdr)
     }
 
     // MARK: - Hosts

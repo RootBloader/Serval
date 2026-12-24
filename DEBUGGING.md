@@ -45,20 +45,46 @@ requests, and state changes worth knowing. On (Settings > Stream, or
 `serval-ctl.sh configure profiling=1`, from the next stream) they also get:
 
 - `[TAPE]` per-second lines and the main-thread stall probe.
-- Every core line (`CORE-002`), including connection stages, ports and the
-  per-frame loss-recovery lines. Off, those are dropped and `NET-011` sums up
-  each burst of loss.
-- `HDR-T01`, `HDR-L01`, `HDR-R03`, `CUR-010`, `AUD-012`, `AUD-013`, `SES-006`,
+- The core's connection stages, ports & buffer sizes (`CORE-002`).
+- `HDR-T01`, `CUR-010`, `AUD-012`, `AUD-013`, `SES-006`,
   `INP-001`, and the `WIN-001` ordering and Mission Control lines.
-- Core Video timing (`cv*` tape fields, V-Sync on only): `cvPer` refresh
-  interval, `cvLead` time from callback to predicted output, `cvWait` and
-  `cvWaitW` mean and worst time a frame waited in the presenter, `cvLate`
-  mean time past the last safe moment for the refresh it was meant for,
-  `cvMiss` frames handed over after that moment. A `cvWait` anywhere from 0 to
-  `cvPer` is normal, because it follows when frames arrive within a refresh.
-  Rising `cvMiss` with `cvLate` means missed refreshes. That moment is computed
-  from the display link, so a low `cvMiss` doesn't prove macOS showed every
-  frame. The Hitches instrument does.
+- Core Video timing (`cv*` tape fields): `cvPer` refresh interval, `cvLead`
+  time from callback to predicted output, `cvWait` and `cvWaitW` mean and worst
+  time a frame waited for its refresh. A frame is booked for one refresh's
+  slot, which stops taking frames 0.15 ms before the next refresh. `cvLate` is
+  the mean time frames were handed over past that moment, with on-time frames
+  counted as zero, & `cvMiss` counts the frames handed over after it. A
+  `cvWait` anywhere from 0 to `cvPer` is normal, because it follows when
+  frames arrive within a refresh. Rising `cvMiss` with `cvLate` means missed
+  refreshes. That moment is computed from the display link, so a low `cvMiss`
+  doesn't prove macOS showed every frame. The Hitches instrument does.
+
+### What one part of the window costs
+
+`Scripts/element-cost.py` says what each part adds to a screen update, in ms of
+the graphics chip, ms of processor time & percent of the total. It plays a saved
+clip, so every run draws the same frames & no host is needed:
+
+```bash
+Scripts/serval-ctl.sh configure profiling=1
+Scripts/serval-ctl.sh record seconds=5    # once, while a stream runs
+Scripts/element-cost.py                   # after the stream has stopped
+```
+
+`--watch` changes nothing & reads whatever is running, a live stream included.
+`--live` switches parts on a live stream. A clip has no network or audio, so
+measure receiving packets & playing sound with `--watch` on a live stream.
+
+Read updates a second first. A 240 Hz display that updates 120 times a second
+shows half the frames, however cheap each one is.
+
+### Following one frame
+
+The renderer marks every step for Instruments' Points of Interest, & each mark's
+signpost ID is the frame number: `receive` (an event whose message is how long
+the packets took to arrive), `submit`, `decode` (handing the frame to
+VideoToolbox), `output` (the decoded picture coming back) and `enqueue` (handing
+it to the display layer). The gap between `decode` & `output` is the decoder.
 
 ## Which file a code lands in
 
@@ -90,7 +116,23 @@ and after how long. `SES-030` means the host still reports a session.
 
 | Code | Condition | Emitted by | Scope |
 |---|---|---|---|
-| `APP-001` | Launched, with version and build | `ServalLog.onLaunch` | app |
+| `APP-001` | Launched, with version and build. A second line says whether `input.unsyncedEvents` is on | `ServalLog.onLaunch` | app |
+
+The second line reads `input.unsyncedEvents on: NSApplicationUpdateCycleEnabled=false`.
+AppKit hands an app built with the macOS 26 SDK or later its `mouseMoved` &
+`mouseDragged` events once per refresh of the main display, 16.7 ms apart at
+60 Hz. On, which is the default, Serval registers that AppKit key as false
+before `NSApplication` exists, & the events stop waiting for the refresh. The
+switch is read once per launch:
+
+```bash
+defaults write com.rootbloader.serval input.unsyncedEvents -bool false
+defaults delete com.rootbloader.serval input.unsyncedEvents
+```
+
+Off, the line reads `off` & the value AppKit finds for the key, `unset` unless
+`NSApplicationUpdateCycleEnabled` was written with `defaults write` itself. A
+tape's header gives the same answer as `unsyncedEvents`, 1 or 0.
 
 ## SES, one stream attempt
 
@@ -145,45 +187,74 @@ and `PERF-002` need two samples in a row. `PERF-003` can't fire in a stream's
 first five samples, and a batch within five seconds of a saturated sample is
 reported as `PERF-002` instead, since a busy WindowServer batches every app's
 events. So `PERF-003` with no `PERF-002` in the session is a genuine
-polling-rate problem; otherwise read `staleDrop`, `cli`, `decode` and `stallM`
-in the tape.
+polling-rate problem; otherwise read `staleDrop`, `cli` and `stallM` in the
+tape.
 
 ## HDR and colour
 
 | Code | Condition | Emitted by | Scope |
 |---|---|---|---|
 | `HDR-R01` | The HDR-auto decision and its inputs, including `screen` and `screenSource` | `StreamDiagnostics.recordNegotiation` | app |
-| `HDR-R03` | Screen parameters settled, with EDR (coalesced 250 ms). Profiling only | `AppDelegate.logScreenReading` | app |
 | `HDR-T01` | Colour-path change inside a stream. Profiling only | `StreamController.logColorEvents` | session |
-| `HDR-L01` | Decoded-luma reading. Profiling only | same | session |
 | `HDR-P01` | The host pushed an HDR mode change | `VideoToolboxRenderer` | session |
 | `HDR-P02` | The display peak sent with the launch, or that it isn't known yet | `StreamController.displayPeakNits` | session |
+| `HDR-P03` | The SDR white level sent with the launch, & where it came from | `StreamController.start` | session |
 | `HDR-M01` | HDR mastering metadata accepted (and after how many rejected reads) | `VideoToolboxRenderer` | session |
 | `HDR-M02` | Metadata rejected for zero mastering luminance; once per run of rejections, retried each second | `VideoToolboxRenderer` | session |
 
-`HDR-R01`'s `sdrWhiteNits` is the Windows SDR brightness Caracal Color asks
-for. 0 means it's off or the stream is SDR. The default is 203 nits, the PQ
-level macOS puts on SDR white when it doesn't tone-map. Windows takes steps of
-4, so the host logs 204. `stream.hdrReferenceWhiteNits` (80 to 480, no UI)
-overrides it:
+`HDR-P03` is the Windows SDR brightness Caracal Color sent with the launch or
+resume request. A display that isn't built in gets a fixed 203 nits, the PQ
+level macOS shows at SDR white there at every brightness. Windows takes steps
+of 4, so the host logs 204.
+
+A built-in panel shows 203 nits at white only while its own white is at or
+under 203 nits. On one 500-nit panel a 203-nit grey showed at 1.02 of white
+with the panel at 39 nits, 0.773 at 236 nits & 0.539 at 504 nits. So it gets
+the larger of 203 & its own white, up to 480, & the line gives the white that
+was read: `IOMFBBrightnessLevel` on the panel's `IOMobileFramebuffer` service
+in the I/O Registry, in 16.16 fixed point (15487252 is 236 nits). A white that
+can't be read, or is outside 2 to 2000 nits, sends 203. The level is read when
+the stream starts & doesn't follow a brightness change during the stream.
+
+`HDR-R01`'s `sdrWhiteNits` is the same level, worked out when the HDR decision
+was made. 0 means Caracal Color is off or the HDR setting is off.
+`stream.hdrReferenceWhiteNits` (80 to 480, no UI) overrides it on every
+display, & `HDR-P03` then says the level came from the override:
 
 ```bash
 defaults write com.rootbloader.serval stream.hdrReferenceWhiteNits -int 200
 defaults delete com.rootbloader.serval stream.hdrReferenceWhiteNits
 ```
 
-`HDR-P02`'s peak is the display's HDR headroom times 203, at its current
-brightness. Serval puts one black HDR point on screen and waits up to 400 ms for
-the headroom to settle. A built-in display takes about two seconds, and a window
-that's covered never raises it from its resting 1.2. In both cases Serval sends
-what the last HDR stream reached, kept per display in
-`stream.settledHeadroom`. The host clamps it to 400 to 2000 nits, and the
-virtual display keeps it until the stream ends. Turning the brightness up
-during a stream lowers the headroom, and highlights above it are cut off.
+`HDR-P02` is the display peak sent with the same request, & only when a white
+level is sent. Its line names one of four sources:
+
+- `the monitor's own report`: a monitor gives its peak in its EDID, & macOS
+  keeps it in the I/O Registry as `DisplayAttributes` > `Luminance` > `Max`.
+  One 1000-nit monitor reports 993 nits. It doesn't move with brightness.
+- `the built-in backlight's calibration`: `lMaxProduct` in the backlight's
+  `backlight-calibration-parameters`, 525 nits for one 500-nit panel. It's used
+  only for a built-in panel whose potential HDR headroom is 2.1x or less. A
+  panel with more shows HDR above its SDR maximum, & which of the two levels
+  `lMaxProduct` holds there hasn't been measured.
+- `headroom N.NN, the fallback`: every other HDR display gets its HDR headroom
+  times 203, at its current brightness. Serval puts one black HDR point on
+  screen and waits up to 400 ms for the headroom to settle. A built-in display
+  takes about two seconds, and a window that's covered never raises it from its
+  resting 1.2. In both cases Serval sends what the last HDR stream reached,
+  kept per display in `stream.settledHeadroom`.
+- `a display in SDR`: 203 nits, because nothing above SDR white fits there.
+
+`display peak not known yet, leaving the host's default` means the headroom
+didn't settle & no earlier stream left one.
+
+The host clamps the peak to 400 to 2000 nits, and the virtual display keeps it
+until the stream ends. Turning the brightness up during a stream lowers the
+headroom, & macOS scales the picture to fit, as it does for its own HDR video.
 
 macOS doesn't tell a running app that HDR was switched off for a display, so
 Serval goes on asking for HDR there until it's restarted. White and everything
-under it stay right. Highlights above white are cut off.
+under it stay right. macOS fits highlights above white into SDR itself.
 
 ## HOST, discovery and reachability
 
@@ -274,15 +345,40 @@ nothing was captured.
 | `INP-020` | Global hotkeys could not be disabled for capture | `StreamInputController` | session |
 | `INP-021` | Global hotkeys could not be restored | `StreamInputController` | session |
 | `INP-030` | A mouse connected or disconnected for raw deltas (each once per stream), with the count delivering | `GCMouseSource.attach`, `.detach` | session |
-| `INP-031` | The stream's display refreshes faster than the main display, so mouse events arrive at the slower rate | `StreamController.checkMouseInputGating` | session |
-| `INP-032` | GameController stopped delivering mouse movement while macOS kept reporting it, so games use macOS mouse events; or it came back and games use it again | `StreamInputController.fellBackFromSilentGameController` | session |
+| `INP-031` | The stream's display refreshes faster than the main display, so mouse events arrive at the slower rate. Only in a launch with `input.unsyncedEvents` off | `StreamController.checkMouseInputGating` | session |
+| `INP-032` | Pointer motion changed source or unit inside one capture: from, to & the reason. A GameController handover adds how late the main thread was & both sources' counts | `StreamInputController.logMotionSwitch` | session |
 | `INP-040` | A controller motor could not be prepared: locality, step, error | `PreparedHapticMotor.init` | session |
 | `CUR-001` | A cursor-sync acquire went unacknowledged | `StreamInputController` | session |
 | `CUR-010` | Cursor-sync trace. Profiling only | `StreamController.sampleStatistics` | session |
 
 Two `INP-030` mice is normal (trackpad and mouse). `INP-031`'s fix is a macOS
-display setting, named in its toast. A wired Xbox pad never rumbles and never
+display setting, named in its toast, or turning `input.unsyncedEvents` back on
+(see [APP](#app)). A wired Xbox pad never rumbles and never
 logs `INP-040`: macOS's USB driver drops rumble; over Bluetooth it works.
+
+`INP-032` reads `pointer motion <from>-><to> reason=<why>`. The names say what
+motion goes out as. `gamecontroller` & `macos` are device counts in the
+relative packet, read from GameController's handler or from macOS mouse
+events. `desktop` is macOS-accelerated points over the viewport, which Cursor
+Sync uses on a visible Windows desktop. `absolute` is the cursor's position.
+The first of them in a capture isn't logged, so no line means no switch.
+
+| `reason=` | Meaning | Other fields |
+|---|---|---|
+| `gamecontroller-silent` | GameController listed a mouse & delivered nothing while macOS reported movement | `span-ms`: how much movement proved it, 100 or a little over. `macos-samples`: events in that span. `gc-deltas=0/N`: deltas in the span over deltas all session. `carried=(x,y)`: that movement in counts, sent as one delta |
+| `gamecontroller-delivering` | It delivered again for 50 ms without a pause | `gc-deltas=n/N`: since the fallback, over all session. `span-ms`: how long it had been delivering. `macos-samples`: events sent meanwhile |
+| `mouse-list` | A GameController mouse appeared or went away during the capture; `INP-030` is beside it | |
+| `host-cursor-visible` | The host cursor became visible & free, so Cursor Sync moved to the desktop | `held-ms`: how long the switch waited for a movement or a drag to end |
+| `host-cursor-` & any of `hidden`, `clipped`, `fullscreen`, `suppressed`, `disabled`, joined by `+` | A game took the cursor, or the host turned handoff off. Never held for a movement | `held-ms` after a drag |
+| `host-cursor-unknown`, `host-cursor-restricted`, `ownership`, `cursor-sync-off` | Cursor Sync has no current host state, has one with none of those flags set, doesn't hold the cursor, or was turned off | |
+| `pointer-mode` | The pointer mode setting or its override chord | |
+
+`main-late-ms` is how long the event that decided a GameController handover
+waited for the main thread. A `gamecontroller-silent` line while the mouse was
+working is a misfire, & that number says how far behind the main thread was
+when it happened. `since-movement-ms` is how long before the switch the last
+motion event happened. Under 50 means the switch landed in the middle of a
+movement, which only a switch toward the game should.
 
 ## CLIP and CRT, clipboard and Crate
 
@@ -322,11 +418,13 @@ outcome and time.
 | `CORE-001` | The core's log sink attached | `ServalCoreLog.install` | session |
 | `CORE-002` | A line from moonlight-common-c | `ServalCoreLog.write` | session |
 
-Written from the core's threads by enqueueing only. With profiling off,
-`Core/Sources/CServalLog/ServalLog.c` drops stage `done` pairs (a failed stage
-prints as one line, "Starting RTSP handshake... failed: 5"), port and buffer
-lines, and loss-recovery lines before formatting them. First packets,
-termination reasons, control-stream silence and every failure always pass.
+Written from the core's threads by enqueueing only.
+`Core/Sources/CServalLog/ServalLog.c` drops the per-frame loss-recovery lines
+before formatting them, profiling on or off, & counts them for `NET-011`. With
+profiling off it also drops stage `done` pairs (a failed stage prints as one
+line, "Starting RTSP handshake... failed: 5") and port and buffer lines. First
+packets, termination reasons, control-stream silence and every failure always
+pass.
 
 ## FAST, WiFi FastLane
 
@@ -380,6 +478,8 @@ Codes aren't reused, so old logs stay readable.
 | `HOST-080` | Quitting the host's running app failed | Protocol 2 has one desktop session. |
 | `AUD-009` | Echo cancellation could not be enabled | Voice processing was removed: its unit can't split capture and playback across devices, which a microphone picker needs. |
 | `HDR-R02` | The EDR re-assert loop | Removed. |
+| `HDR-R03` | Screen parameters settled | Nothing read it. `HDR-R01` records the display's headroom for each stream. |
+| `HDR-L01` | A decoded-luma reading, 30 a second | It looked for brightness pulses that were fixed, & filled most of a profiled log. |
 | `DIAG-010` | The per-second detail file could not be created | The tape moved into the session log. |
 
 ## Source

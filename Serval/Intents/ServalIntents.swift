@@ -89,6 +89,39 @@ struct StopStreamIntent: AppIntent {
     }
 }
 
+// MARK: - Clips
+
+struct RecordClipIntent: AppIntent {
+    static let title: LocalizedStringResource = "Record Clip"
+    static let description = IntentDescription("Save the next few seconds of the running stream's video, to play again without a host. Needs Advanced profiling.")
+
+    @Parameter(title: "Seconds", default: 5, inclusiveRange: (1, 8)) var seconds: Int
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        guard (1...8).contains(seconds) else {
+            throw ServalIntentError.invalidConfiguration("A clip must be 1 to 8 seconds, not \(seconds).")
+        }
+        let text = "Saved " + (try await liveAppModel().recordClip(seconds: seconds).summary)
+        return .result(value: text, dialog: "\(text)")
+    }
+}
+
+struct PlayClipIntent: AppIntent {
+    static let title: LocalizedStringResource = "Play Clip"
+    static let description = IntentDescription("Play the saved clip on a loop in the stream window, without a host. Needs Advanced profiling.")
+    static let openAppWhenRun = true
+
+    @Parameter(title: "Start in Fullscreen") var startInFullscreen: Bool?
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        let clip = try await liveAppModel().playClip(startInFullscreen: startInFullscreen)
+        let text = "Playing \(clip.summary)"
+        return .result(value: text, dialog: "\(text)")
+    }
+}
+
 // MARK: - Hosts
 
 struct PairHostIntent: AppIntent {
@@ -171,7 +204,6 @@ struct ConfigureStreamIntent: AppIntent {
     /// is on. Two identical monitors share a name; the first match wins.
     @Parameter(title: "Display", optionsProvider: DisplayNameOptionsProvider()) var display: String?
     @Parameter(title: "Open streams") var launchMode: LaunchModeChoice?
-    @Parameter(title: "V-Sync") var vSync: Bool?
     @Parameter(title: "HDR") var hdr: HDRModeChoice?
     @Parameter(title: "Codec") var codec: CodecChoice?
     @Parameter(title: "4:4:4 colour") var yuv444: Bool?
@@ -181,15 +213,16 @@ struct ConfigureStreamIntent: AppIntent {
     @Parameter(title: "Remote bitrate on Wi-Fi") var applyRemoteBitrateOnWifi: Bool?
     @Parameter(title: "Show statistics") var showStatistics: Bool?
     @Parameter(title: "Advanced profiling") var advancedProfiling: Bool?
+    @Parameter(title: "Hide in stream window") var hiddenElements: [StreamElement]?
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
         let prefs = StreamPreferences.shared
 
         let fields: [Any?] = [width, height, followDisplayResolution, fps, followDisplayFps,
-                              display, launchMode, vSync, hdr, codec, yuv444, audio,
+                              display, launchMode, hdr, codec, yuv444, audio,
                               caracalColor, caracalMic, applyRemoteBitrateOnWifi, showStatistics,
-                              advancedProfiling]
+                              advancedProfiling, hiddenElements]
         guard fields.contains(where: { $0 != nil }) else {
             throw ServalIntentError.nothingToConfigure
         }
@@ -222,6 +255,10 @@ struct ConfigureStreamIntent: AppIntent {
                 throw ServalIntentError.invalidConfiguration(
                     "Frame rate must be \(StreamLimits.frameRateRange.lowerBound)–\(StreamLimits.frameRateRange.upperBound), not \(fps).")
             }
+        }
+        if let hiddenElements, !hiddenElements.isEmpty,
+           !(advancedProfiling ?? prefs.advancedProfiling) {
+            throw ServalIntentError.needsAdvancedProfiling
         }
         let displayID = try display.map(Self.resolveDisplayID)
 
@@ -260,10 +297,6 @@ struct ConfigureStreamIntent: AppIntent {
         if let launchMode {
             prefs.launchMode = launchMode.value
             applied.append("open=\(prefs.launchMode.rawValue)")
-        }
-        if let vSync {
-            prefs.vSyncEnabled = vSync
-            applied.append("vsync=\(prefs.vSyncEnabled)")
         }
         if let hdr {
             prefs.hdrMode = hdr.value
@@ -304,6 +337,11 @@ struct ConfigureStreamIntent: AppIntent {
         if let advancedProfiling {
             prefs.advancedProfiling = advancedProfiling
             applied.append("profiling=\(prefs.advancedProfiling)")
+        }
+        if let hiddenElements {
+            prefs.hiddenElements = Set(hiddenElements)
+            let names = prefs.hiddenElements.map(\.rawValue).sorted()
+            applied.append("hide=\(names.isEmpty ? "none" : names.joined(separator: ","))")
         }
         let text = "Applied " + applied.joined(separator: ", ")
         return .result(value: text, dialog: "\(text)")
@@ -378,11 +416,13 @@ enum DiagnosticsKind: String, CaseIterable, AppEnum {
     case fullStats
     case lastSummary
     case streamState
+    case elements
 
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "Diagnostics"
     static let caseDisplayRepresentations: [DiagnosticsKind: DisplayRepresentation] = [
         .liveStats: "Live stats", .fullStats: "Full metrics",
         .lastSummary: "Latest attempt summary", .streamState: "Stream state",
+        .elements: "Element switches",
     ]
 }
 
@@ -404,6 +444,8 @@ struct GetDiagnosticsIntent: AppIntent {
             text = Self.latestAttemptReadout()
         case .streamState:
             text = Self.streamState(try await liveAppModel().activeStream)
+        case .elements:
+            text = Self.elementSwitches()
         }
         return .result(value: text, dialog: "\(text)")
     }
@@ -419,6 +461,18 @@ struct GetDiagnosticsIntent: AppIntent {
         guard !stream.phase.isEnded else { throw ServalIntentError.streamEnded }
         guard stream.phase.isStreaming else { throw ServalIntentError.streamStarting }
         return stream
+    }
+
+    /// Every part a cost measurement can switch, as `configure` would set it.
+    @MainActor
+    private static func elementSwitches() -> String {
+        let preferences = StreamPreferences.shared
+        var switches = StreamElement.allCases.map {
+            ($0.rawValue, !preferences.hiddenElements.contains($0))
+        }
+        switches += [("stats", preferences.showStatistics), ("mic", preferences.caracalMic),
+                     ("profiling", preferences.advancedProfiling), ("clip", StreamClip.isSaved)]
+        return switches.map { "\($0.0)=\($0.1 ? 1 : 0)" }.joined(separator: " ")
     }
 
     /// What the stream window shows, in one line. Answers whatever the state,

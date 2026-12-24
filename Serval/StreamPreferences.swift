@@ -78,7 +78,7 @@ enum QualityPreset: String, CaseIterable, Identifiable {
 enum StreamSettingsCopy {
     /// The full story, for Settings > Stream.
     static let caracalColor =
-        "Shows an HDR stream at the brightness Windows drew it, without the tone curve macOS applies to HDR video, and sets the Windows SDR brightness so white matches this Mac's. Highlights brighter than this display can show are cut off. The Windows setting is put back when the stream ends. SDR streams don't change."
+        "For HDR streams, sets Windows' SDR content brightness so white in Windows matches white on this Mac, & tells Windows this display's peak brightness so HDR highlights fit under it. White is 203 nits on a monitor. On a built-in screen it's the screen's brightness when the stream starts, 203 to 480 nits. The Windows setting is put back when the stream ends. SDR streams don't change."
     /// The full story, for Settings > Stream.
     static let caracalMic =
         "Which microphone Caracal Chat sends. It arrives on the PC as the Steam Streaming Microphone, so Discord, games and other apps can use it. The PC needs that driver, which Caracal installs from Steam's files. Mono, like any microphone. Turn it on under Quick settings."
@@ -145,7 +145,6 @@ final class StreamPreferences {
         static let hdrMode = "stream.hdrMode"
         static let codecPreference = "stream.codecPreference"
         static let requestsYUV444 = "stream.requestsYUV444"
-        static let vSyncEnabled = "stream.vSyncEnabled"
         static let audioConfiguration = "stream.audioConfiguration"
         static let localQualityPreset = "stream.qualityPreset.local"
         static let remoteQualityPreset = "stream.qualityPreset.remote"
@@ -178,9 +177,18 @@ final class StreamPreferences {
         didSet { defaults.set(advancedProfiling, forKey: Key.advancedProfiling) }
     }
 
-    /// Whether an HDR stream is shown at the levels Windows drew it, with the
-    /// host told which SDR white level to render at so both desktops show the
-    /// same white. Off goes back to the system's tone curve for video.
+    /// What Advanced Profiling leaves out of the stream window. Not saved, so a
+    /// part switched off for a measurement is back at the next launch.
+    var hiddenElements: Set<StreamElement> = []
+
+    func draws(_ element: StreamElement) -> Bool {
+        !advancedProfiling || !hiddenElements.contains(element)
+    }
+
+    /// Whether the host is told, for an HDR stream, which SDR white level to
+    /// render at & this display's peak, so both desktops show the same white &
+    /// HDR content fits under the peak. Off sends neither. The picture is shown
+    /// the same way on or off.
     var caracalColor: Bool {
         didSet { defaults.set(caracalColor, forKey: Key.caracalColor) }
     }
@@ -229,7 +237,7 @@ final class StreamPreferences {
         // Windows accepts 80...480; anything outside it would be clamped there
         // anyway, and silently sending a value the host cannot honour would
         // read as the override being ignored.
-        return raw >= 80 && raw <= 480 ? raw : nil
+        return DisplayWhite.hostRange.contains(raw) ? raw : nil
     }
 
     /// When to stream in HDR. Defaults to AUTO: HDR engages only when this
@@ -296,15 +304,6 @@ final class StreamPreferences {
     /// failing. Was a per-host toggle; it belongs with the other stream requests.
     var requestsYUV444: Bool {
         didSet { defaults.set(requestsYUV444, forKey: Key.requestsYUV444) }
-    }
-
-    /// Moonlight-Qt's frame-pacing switch. On gives each refresh of the target
-    /// display one frame; off presents decoded frames as they arrive. Applies
-    /// to the next stream and defaults on: over five windowed streams on a
-    /// 240 Hz display, the worst missed 1.3% of refreshes with it on and 36.3%
-    /// with it off.
-    var vSyncEnabled: Bool {
-        didSet { defaults.set(vSyncEnabled, forKey: Key.vSyncEnabled) }
     }
 
     /// Channel layout to ask the host for. Defaults to STEREO, which every host
@@ -647,14 +646,18 @@ final class StreamPreferences {
 
     // MARK: - Caracal Color
 
-    /// The SDR white level to ask the host for, or nil when there's none to
-    /// ask for. Windows has no SDR white level outside HDR mode.
+    /// The SDR white level to ask the host for on one screen, or nil when
+    /// there's none to ask for. Windows has no SDR white level outside HDR
+    /// mode.
     ///
-    /// The same number suits every display, because the renderer shows PQ
-    /// without the system's tone curve while Caracal Color is on.
-    func caracalColorWhiteLevel(requestsHDR: Bool) -> Int? {
+    /// A display that isn't built in gets 203 nits, the PQ level macOS shows
+    /// at SDR white there at every brightness. A built-in panel gets the larger
+    /// of 203 & its SDR white at this moment, up to 480 (see `DisplayWhite`).
+    /// The override replaces both. The level goes out with the launch request,
+    /// so a brightness change during the stream doesn't move it.
+    func caracalColorWhiteLevel(requestsHDR: Bool, screen: NSScreen?) -> DisplayWhite? {
         guard caracalColor, requestsHDR else { return nil }
-        return hdrReferenceWhiteNitsOverride ?? VideoToolboxRenderer.exactReferenceWhiteNits
+        return DisplayWhite.read(display: screen?.displayID, override: hdrReferenceWhiteNitsOverride)
     }
 
     /// The headroom this display settled at in its last HDR stream, or nil
@@ -707,7 +710,6 @@ final class StreamPreferences {
         // main content, and a host with no shared 4:4:4 profile degrades to
         // the ordinary 4:2:0 set in negotiation rather than failing.
         requestsYUV444 = defaults.object(forKey: Key.requestsYUV444) as? Bool ?? true
-        vSyncEnabled = defaults.object(forKey: Key.vSyncEnabled) as? Bool ?? true
         audioConfiguration = (defaults.string(forKey: Key.audioConfiguration)
             .flatMap(AudioConfiguration.init(rawValue:))) ?? .stereo
         let stored = defaults.integer(forKey: Key.framesPerSecond)
@@ -1011,9 +1013,6 @@ struct VideoSettings: View {
                 FrameRatePicker(preferences: preferences,
                                 screenGeneration: screenGeneration)
 
-                Toggle("V-Sync", isOn: $preferences.vSyncEnabled)
-                note("Times frames to this Mac's display refresh. Turning it off can cut latency, but uneven frame arrival can look less smooth.")
-
                 Picker("Codec", selection: $preferences.codecPreference) {
                     ForEach(CodecPreference.allCases, id: \.self) { codec in
                         Text(codec.label).tag(codec)
@@ -1077,6 +1076,9 @@ struct VideoSettings: View {
                 Toggle("Stats Overlay", isOn: $preferences.showStatistics)
 
                 Toggle("Advanced profiling", isOn: $preferences.advancedProfiling)
+                if preferences.advancedProfiling {
+                    ProfilingControls(preferences: preferences)
+                }
 
                 Button("Open Logs Folder") {
                     NSWorkspace.shared.open(ServalLog.directory)

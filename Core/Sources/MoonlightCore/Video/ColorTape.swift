@@ -24,8 +24,6 @@ public struct ColorSample: Sendable, Equatable {
     /// apart from ``tagChanges`` because an 8-bit stream never resolves to PQ
     /// however the bit moves, so the two answer different questions.
     public var hdrBitChanges = 0
-    /// Times this client wrote the display layer's dynamic range.
-    public var layerWrites = 0
     /// HDR mastering metadata reads that validated, and reads rejected for
     /// zero mastering luminance.
     public var metadataAccepted = 0
@@ -36,22 +34,6 @@ public struct ColorSample: Sendable, Equatable {
     /// what is on screen, so a non-zero count here at frame rate is a black
     /// flash per frame.
     public var rendererFlushes = 0
-    /// Sparse decoded-luma reads made behind Advanced Profiling. These inspect
-    /// the pixels before they reach CoreAnimation, so a moving range here with
-    /// steady HDR tags and layer state proves the brightness change arrived in
-    /// the decoded picture rather than being introduced by macOS afterward.
-    public var lumaSamples = 0
-    public var lumaMeanMin = 0.0
-    public var lumaMeanMax = 0.0
-    /// Largest absolute change in mean decoded luma between sampled frames.
-    public var lumaMaxJump = 0.0
-    /// Largest median per-pixel shift where at least three quarters of the
-    /// sampled picture moved in the same direction.
-    public var lumaMaxPulse = 0.0
-    public var lumaPulseCount = 0
-    /// Frames the bounded probe declined because its one background read was
-    /// still outstanding.
-    public var lumaSamplesSkipped = 0
     /// Transition lines drained from the ring, oldest first, each stamped with
     /// milliseconds since the stream's first frame. Empty unless Advanced
     /// Profiling is on.
@@ -62,7 +44,7 @@ public struct ColorSample: Sendable, Equatable {
     /// Whether anything at all moved this second, so a quiet second can be
     /// left out of the log instead of filling it with zeroes.
     public var isQuiet: Bool {
-        tagChanges == 0 && hdrBitChanges == 0 && layerWrites == 0
+        tagChanges == 0 && hdrBitChanges == 0
             && metadataRejected == 0 && hostPushes == 0 && rendererFlushes == 0
     }
 }
@@ -84,18 +66,15 @@ final class ColorTape: Sendable {
     private let sdr = Atomic<Int>(0)
     private let tagChanges = Atomic<Int>(0)
     private let hdrBitChanges = Atomic<Int>(0)
-    private let layerWrites = Atomic<Int>(0)
     private let metadataAccepted = Atomic<Int>(0)
     private let metadataRejected = Atomic<Int>(0)
     private let hostPushes = Atomic<Int>(0)
     private let rendererFlushes = Atomic<Int>(0)
-    private let lumaSkipped = Atomic<Int>(0)
     private let dropped = Atomic<Int>(0)
     private let recordsEvents = Atomic<Bool>(false)
 
     /// The ring, and the epoch transitions are stamped against.
     private let ring = Mutex<[String]>([])
-    private let luma = Mutex(LumaState())
     private let epochNanoseconds = Atomic<UInt64>(0)
 
     /// Turns the per-transition event ring on for a profiling session. The
@@ -107,9 +86,7 @@ final class ColorTape: Sendable {
     /// Anchors the millisecond stamps, at stream start.
     func begin(atNanoseconds now: UInt64) {
         epochNanoseconds.store(now, ordering: .relaxed)
-        lumaSkipped.store(0, ordering: .relaxed)
         ring.withLock { $0.removeAll(keepingCapacity: true) }
-        luma.withLock { $0 = LumaState() }
     }
 
     // MARK: - Recording, from the frame and control threads
@@ -130,59 +107,12 @@ final class ColorTape: Sendable {
         switch kind {
         case .tag: tagChanges.wrappingAdd(1, ordering: .relaxed)
         case .hdrBit: hdrBitChanges.wrappingAdd(1, ordering: .relaxed)
-        case .layer: layerWrites.wrappingAdd(1, ordering: .relaxed)
         case .metadataAccepted: metadataAccepted.wrappingAdd(1, ordering: .relaxed)
         case .metadataRejected: metadataRejected.wrappingAdd(1, ordering: .relaxed)
         case .hostPush: hostPushes.wrappingAdd(1, ordering: .relaxed)
         case .flush: rendererFlushes.wrappingAdd(1, ordering: .relaxed)
         }
         appendEvent(kind.rawValue, detail(), atNanoseconds: now)
-    }
-
-    /// Records one sparse read of the decoded luma plane. Advanced Profiling
-    /// owns the caller, so unlike the colour counters this never runs when the
-    /// feature is off. `values` contains the same fixed grid on every frame.
-    func recordLuma(_ values: [Double], atNanoseconds now: UInt64) {
-        guard !values.isEmpty else { return }
-        let sorted = values.sorted()
-        let mean = values.reduce(0, +) / Double(values.count)
-        let low = sorted[sorted.count / 10]
-        let high = sorted[min(sorted.count - 1, sorted.count * 9 / 10)]
-
-        let movement = luma.withLock { state -> (shift: Double, agreement: Double) in
-            var shift = 0.0
-            var agreement = 0.0
-            if state.previous.count == values.count {
-                var differences = zip(values, state.previous).map(-)
-                differences.sort()
-                shift = differences[differences.count / 2]
-                let positive = differences.lazy.filter { $0 > 0.001 }.count
-                let negative = differences.lazy.filter { $0 < -0.001 }.count
-                agreement = Double(max(positive, negative)) / Double(differences.count)
-            }
-
-            state.samples += 1
-            state.minimum = min(state.minimum, mean)
-            state.maximum = max(state.maximum, mean)
-            if let previousMean = state.previousMean {
-                state.maxJump = max(state.maxJump, abs(mean - previousMean))
-            }
-            if agreement >= 0.75, abs(shift) >= 0.005 {
-                state.pulses += 1
-                state.maxPulse = max(state.maxPulse, abs(shift))
-            }
-            state.previousMean = mean
-            state.previous = values
-            return (shift, agreement)
-        }
-
-        appendEvent("luma", String(format: "y=%.4f p10=%.4f p90=%.4f shift=%+.4f agree=%.2f",
-                                    mean, low, high, movement.shift, movement.agreement),
-                    atNanoseconds: now)
-    }
-
-    func countLumaSampleSkipped() {
-        lumaSkipped.wrappingAdd(1, ordering: .relaxed)
     }
 
     private func appendEvent(_ kind: String, _ detail: String, atNanoseconds now: UInt64) {
@@ -202,7 +132,6 @@ final class ColorTape: Sendable {
     enum Kind: String, Sendable {
         case tag        // resolved per-frame colorimetry changed
         case hdrBit     // the core's raw hdrActive bit changed
-        case layer      // this client wrote the layer's dynamic range
         case metadataAccepted = "md+"
         case metadataRejected = "md-"
         case hostPush   = "push"
@@ -219,28 +148,10 @@ final class ColorTape: Sendable {
         sample.sdrFrames = sdr.exchange(0, ordering: .relaxed)
         sample.tagChanges = tagChanges.exchange(0, ordering: .relaxed)
         sample.hdrBitChanges = hdrBitChanges.exchange(0, ordering: .relaxed)
-        sample.layerWrites = layerWrites.exchange(0, ordering: .relaxed)
         sample.metadataAccepted = metadataAccepted.exchange(0, ordering: .relaxed)
         sample.metadataRejected = metadataRejected.exchange(0, ordering: .relaxed)
         sample.hostPushes = hostPushes.exchange(0, ordering: .relaxed)
         sample.rendererFlushes = rendererFlushes.exchange(0, ordering: .relaxed)
-        sample.lumaSamplesSkipped = lumaSkipped.exchange(0, ordering: .relaxed)
-        luma.withLock { state in
-            sample.lumaSamples = state.samples
-            if state.samples > 0 {
-                sample.lumaMeanMin = state.minimum
-                sample.lumaMeanMax = state.maximum
-            }
-            sample.lumaMaxJump = state.maxJump
-            sample.lumaMaxPulse = state.maxPulse
-            sample.lumaPulseCount = state.pulses
-            state.samples = 0
-            state.minimum = .infinity
-            state.maximum = 0
-            state.maxJump = 0
-            state.maxPulse = 0
-            state.pulses = 0
-        }
         sample.eventsDropped = dropped.exchange(0, ordering: .relaxed)
         sample.events = ring.withLock { ring in
             defer { ring.removeAll(keepingCapacity: true) }
@@ -248,15 +159,4 @@ final class ColorTape: Sendable {
         }
         return sample
     }
-}
-
-private struct LumaState: Sendable {
-    var samples = 0
-    var minimum = Double.infinity
-    var maximum = 0.0
-    var maxJump = 0.0
-    var maxPulse = 0.0
-    var pulses = 0
-    var previousMean: Double?
-    var previous: [Double] = []
 }

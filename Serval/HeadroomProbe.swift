@@ -22,7 +22,7 @@ import QuartzCore
         let probe = CALayer()
         probe.frame = CGRect(x: content.bounds.midX, y: content.bounds.minY, width: 1, height: 1)
         probe.zPosition = 1
-        probe.backgroundColor = CGColor(headroom: 10_000 / Float(VideoToolboxRenderer.exactReferenceWhiteNits),
+        probe.backgroundColor = CGColor(headroom: 10_000 / Float(VideoToolboxRenderer.referenceWhiteNits),
                                         colorSpace: space, red: 0, green: 0, blue: 0, alpha: 1)
         probe.preferredDynamicRange = .high
         probe.toneMapMode = .never

@@ -9,8 +9,8 @@ import Testing
         let reported = [1.2, 2.1, 3.3, 3.59, 3.59].map { headroom.note($0) }
         #expect(reported == [nil, nil, nil, nil, nil])
         #expect(headroom.note(3.59) == 3.59)
-        #expect(VideoToolboxRenderer.exactPeakNits(headroom: 3.59) == 729)
-        #expect(VideoToolboxRenderer.exactPeakNits(headroom: 1.2) == 244)
+        #expect(VideoToolboxRenderer.peakNits(headroom: 3.59) == 729)
+        #expect(VideoToolboxRenderer.peakNits(headroom: 1.2) == 244)
     }
 
     @Test func aBrightnessChangeSettlesAgain() {

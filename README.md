@@ -46,7 +46,7 @@ Two extras are off until you turn them on, under Settings > Extensions: the [Cra
 
 Caracal builds a virtual display for each stream. That's why a stream can run at a size and refresh rate the PC's monitor doesn't have, or on a PC with no monitor.
 
-VideoToolbox decodes the video. V-Sync, on by default, paces frames against the display. Audio is Opus in stereo, 5.1 or 7.1, decoded with NEON code chosen at compile time.
+VideoToolbox decodes the video. Serval gives the display one frame per refresh: each frame carries the time of the refresh it's for, & one that would share a refresh with the frame before it waits for the next. Audio is Opus in stereo, 5.1 or 7.1, decoded with NEON code chosen at compile time.
 
 ## Window and shortcuts
 
@@ -88,7 +88,19 @@ It's off until you turn it on, from Quick settings on the host's page or with Co
 
 ## Caracal Color
 
-macOS applies a tone curve to HDR video, which shows a stream's mid-tones brighter and its highlights darker than Windows drew them. Caracal Color shows HDR streams without it. The host also sets the Windows SDR brightness to 203 nits, so white in Windows matches white on the Mac, and puts it back when the stream ends. Highlights above the display's peak are cut off. [DEBUGGING.md](DEBUGGING.md#hdr-and-colour) has a command that changes the level.
+Caracal Color changes two Windows settings, & only for an HDR stream.
+
+The first is the SDR content brightness, set so white in Windows matches white on the Mac. On an external display that's 203 nits, which macOS shows at white at every brightness. A built-in display shows 203 nits at white only while its own white is at or under 203 nits, so it gets the larger of 203 & its own white when the stream starts, up to 480 nits. The level is set once, so it doesn't follow a brightness change during the stream, & the host puts it back when the stream ends.
+
+The second is the peak brightness Windows reports for the display, so HDR content fits under it. It's the panel's own figure where the display states one, & the display's HDR headroom times 203 otherwise.
+
+The picture goes through the same macOS video layer with Caracal Color on or off, so macOS scales it as the Mac's brightness changes, the way it does for its own HDR video. [DEBUGGING.md](DEBUGGING.md#hdr-and-colour) has a command that changes the white level.
+
+### Testers wanted: Apple XDR displays
+
+The white level & the peak were checked on a third-party HDR10 monitor & on a 500-nit built-in display. Neither has been checked on a MacBook Pro's Liquid Retina XDR display or on one of Apple's external XDR displays.
+
+If you have one, start an HDR stream with Caracal Color on. Then open Settings > Stream, click **Open Logs Folder** under Diagnostics, & find the `HDR-P02` & `HDR-P03` lines in the newest `session-<number>.log`. Open an issue with those two lines, the display model, & whether white in Windows matches white in Finder at low, middle & full brightness.
 
 ## Pairing and host settings
 

@@ -36,22 +36,29 @@ public struct LaunchRequest: Sendable, Hashable {
     /// while the client divides by its own reference white. The two are set
     /// independently, so streamed desktop white lands anywhere between roughly
     /// 0.4× and 4.8× of the client's white. This is the one number that cannot
-    /// be recovered from the stream — PQ carries every pixel's absolute
-    /// luminance, but nothing records what luminance was meant to *be* white —
-    /// so it is the one that has to be sent.
+    /// be recovered from the stream, so it is the one that has to be sent: PQ
+    /// carries every pixel's absolute luminance, but nothing records what
+    /// luminance was meant to *be* white.
     ///
-    /// The client decides whether to send it at all; see
-    /// `StreamPreferences.caracalColorWhiteLevel(requestsHDR:)`. Only
-    /// meaningful alongside an HDR request: Windows has no SDR white level
-    /// while it is not in HDR mode.
+    /// The client decides whether to send it & which level; see
+    /// `StreamPreferences.caracalColorWhiteLevel(requestsHDR:screen:)` &
+    /// `DisplayWhite`. Only meaningful alongside an HDR request: Windows has
+    /// no SDR white level while it is not in HDR mode.
     public var sdrWhiteLevelNits: Int?
 
-    /// Caracal Color: the brightest level this display can show, or nil when
-    /// it isn't known yet.
+    /// Caracal Color: the brightest level this display's panel reaches, in
+    /// nits, or nil when it isn't known yet.
+    ///
+    /// It's the panel's own figure (see `DisplayPeak`): what a monitor's EDID
+    /// states, or the built-in backlight's calibrated maximum. That number
+    /// stays the same when the Mac's brightness setting moves, & macOS scales
+    /// the picture under it. Only a display with no such figure sends its HDR
+    /// headroom at the current brightness times 203, & a display in SDR sends
+    /// 203.
     ///
     /// The virtual display reports it to Windows, so apps that follow it fit
     /// their highlights under it instead of drawing up to the host's 1000-nit
-    /// default and having the top cut off here. The virtual display keeps it
+    /// default & leaving macOS to compress the top. The virtual display keeps it
     /// until it's removed at the end of the stream.
     public var hdrPeakNits: Int?
 

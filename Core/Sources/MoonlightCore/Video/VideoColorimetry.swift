@@ -2,6 +2,7 @@ import CMoonlight
 import CoreGraphics
 import CoreVideo
 import Foundation
+import Synchronization
 
 // MARK: - Colorimetry
 
@@ -166,13 +167,16 @@ struct HostHDRMetadata: Sendable {
 /// its light levels. A display that shows HDR uses them to tone-map; without
 /// them the picture is still HDR but mapped against defaults.
 enum HDRMetadata {
-    struct Blobs: Sendable {
+    struct Blobs: Codable, Sendable {
         /// 24 bytes for `kCVImageBufferMasteringDisplayColorVolumeKey`.
         var masteringDisplay: Data
         /// 4 bytes for `kCVImageBufferContentLightLevelInfoKey`, or nil when the
         /// host reports no content-light values.
         var contentLightLevel: Data?
     }
+
+    /// What the host said when a clip was recorded, while that clip plays.
+    static let replayed = Mutex<Blobs?>(nil)
 
     /// The host's current HDR metadata, or nil when it reports none. Only valid
     /// to call while HDR is active on the host.
@@ -183,6 +187,7 @@ enum HDRMetadata {
     /// and frame-average light levels (10-11). Reading them by offset sidesteps
     /// the anonymous inner structs the Swift importer cannot surface.
     static func current() -> Blobs? {
+        if let replayed = replayed.withLock({ $0 }) { return replayed }
         var raw = SS_HDR_METADATA()
         guard LiGetHdrMetadata(&raw) else { return nil }
         let fields = withUnsafeBytes(of: raw) { buffer in

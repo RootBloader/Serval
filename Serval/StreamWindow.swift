@@ -219,7 +219,8 @@ struct StreamWindow: View {
         ZStack(alignment: .topTrailing) {
             StreamVideoSurface(controller: controller)
 
-            if !controller.isPointerCaptured, !controller.isFullscreen {
+            if !controller.isPointerCaptured, !controller.isFullscreen,
+               preferences.draws(.titleBar) {
                 StreamTitlebarBackdrop()
                     .transition(.opacity)
             }
@@ -228,7 +229,7 @@ struct StreamWindow: View {
             // edge that touch another macOS display. CursorHandoffGlow owns the
             // one-shot 1.8-second presentation; pointer capture changes cannot
             // insert it again.
-            if controller.isFullscreen {
+            if controller.isFullscreen, preferences.draws(.hints) {
                 CursorHandoffGlow(controller: controller)
                     .transition(.opacity)
             }
@@ -249,7 +250,7 @@ struct StreamWindow: View {
                 // the bottom centre, so an interruption would draw its toast
                 // straight over the pointer-released pill. An ended stream
                 // already loses these the same way, through `phase.isStreaming`.
-                if !controller.isInterrupted {
+                if !controller.isInterrupted, preferences.draws(.hints) {
                     StreamToastStack(controller: controller, reduceMotion: reduceMotion)
                 }
             }
@@ -365,6 +366,53 @@ private struct StreamVideoSurface: View {
                        onCancelAllTrackpadTouches: { controller.cancelAllTrackpadTouches() },
                        onEditingShortcut: { controller.performEditingShortcut($0) })
             .ignoresSafeArea()
+    }
+}
+
+/// Where the picture sits inside the view that hosts the video layer.
+///
+/// The video layer & the pointer viewport both read this, so a host cursor
+/// position is a fraction of the picture & not of the black bars beside it. A
+/// 3440 by 1440 stream on a 16:10 display covers 0.67 of its height. Mapped
+/// over the whole display, the host cursor would sit up to 11% of that height
+/// from the Mac's, & a hand movement would travel 0.67 as far down as across.
+enum StreamPictureFit {
+    /// Points. The most AppKit's rounding of a content size is off by: a
+    /// window asked for 562.25 measured 563.
+    static let fillTolerance: CGFloat = 1
+
+    /// Whether the layer fills `container` instead of fitting inside it. See
+    /// `LayerHostingView.applyVideoGravity()` for why a point is the line.
+    static func fills(_ picture: CGSize, in container: CGSize) -> Bool {
+        guard picture.width > 0, picture.height > 0 else { return true }
+        let fittedHeight = container.width * picture.height / picture.width
+        return abs(fittedHeight - container.height) <= fillTolerance
+    }
+
+    /// The rectangle the picture covers in `container`, in `container`'s own
+    /// coordinates: centred & aspect-fitted, which is what `.resizeAspect`
+    /// draws. A filled layer answers with `container` itself: fill crops at
+    /// most half a point from each of two edges.
+    static func rect(for picture: CGSize, in container: CGRect) -> CGRect {
+        guard picture.width > 0, picture.height > 0,
+              picture.width.isFinite, picture.height.isFinite,
+              container.width > 0, container.height > 0,
+              !fills(picture, in: container.size) else { return container }
+        // The axis the picture spans keeps the container's own numbers, so an
+        // edge shared with the display is the same value & not one rounded
+        // through a division.
+        let fittedHeight = container.width * picture.height / picture.width
+        if fittedHeight <= container.height {
+            return CGRect(x: container.minX,
+                          y: container.midY - fittedHeight / 2,
+                          width: container.width,
+                          height: fittedHeight)
+        }
+        let fittedWidth = container.height * picture.width / picture.height
+        return CGRect(x: container.midX - fittedWidth / 2,
+                      y: container.minY,
+                      width: fittedWidth,
+                      height: container.height)
     }
 }
 
@@ -578,15 +626,51 @@ private struct VideoLayerView: NSViewRepresentable {
         override func mouseMoved(with event: NSEvent) {
             if !pointerIsInside { pointerIsInside = true }
             applyCursorIfFrontmost()
+            guard !reportedLetterbox(at: event) else { return }
             reportHoverIfNeeded()
         }
 
         override func mouseExited(with event: NSEvent) {
             pointerIsInside = false
+            pointerIsOnLetterbox = false
             invalidateFrontmostProbe()
             hoverEntranceConsumed = false
             _ = onHoverChange?(false, false)
         }
+
+        /// True while the pointer is on a letterbox bar: inside this view &
+        /// off the picture. The first event of each visit reports the pointer
+        /// as having left the stream.
+        ///
+        /// The bars are part of this view's tracking area, so AppKit sends no
+        /// `mouseExited` for them. An edge handoff releases the cursor 2
+        /// points outside the picture, which on a letterboxed stream is on a
+        /// bar. Without this report the hover entrance stays spent, & moving
+        /// back onto the picture leaves the pointer with macOS until a click,
+        /// where the same movement across the window's edge takes it again.
+        private func reportedLetterbox(at event: NSEvent) -> Bool {
+            guard let videoSize, event.window === window else {
+                pointerIsOnLetterbox = false
+                return false
+            }
+            let picture = StreamPictureFit.rect(for: videoSize, in: bounds)
+            // The point of slack is the one the input controller allows
+            // before it calls a pointer outside the viewport.
+            guard picture != bounds,
+                  !picture.insetBy(dx: -1, dy: -1).contains(
+                    convert(event.locationInWindow, from: nil)) else {
+                pointerIsOnLetterbox = false
+                return false
+            }
+            if !pointerIsOnLetterbox {
+                pointerIsOnLetterbox = true
+                hoverEntranceConsumed = false
+                _ = onHoverChange?(false, false)
+            }
+            return true
+        }
+
+        private var pointerIsOnLetterbox = false
 
         override func cursorUpdate(with event: NSEvent) {
             // Deliberately not forced. AppKit sends this alongside ordinary
@@ -865,10 +949,12 @@ private struct VideoLayerView: NSViewRepresentable {
             guard let layer = hostedLayer as? AVSampleBufferDisplayLayer,
                   let videoSize, videoSize.width > 0, videoSize.height > 0,
                   bounds.width > 0, bounds.height > 0 else { return }
-            let fittedHeight = bounds.width * videoSize.height / videoSize.width
+            // The pointer viewport reads the same rule through
+            // `StreamPictureFit.rect(for:in:)`, so the two can't disagree
+            // about where the picture is.
             let gravity: AVLayerVideoGravity =
-                abs(fittedHeight - bounds.height) <= 1 ? .resizeAspectFill
-                                                       : .resizeAspect
+                StreamPictureFit.fills(videoSize, in: bounds.size)
+                    ? .resizeAspectFill : .resizeAspect
             if layer.videoGravity != gravity { layer.videoGravity = gravity }
         }
 
@@ -1711,8 +1797,9 @@ private struct WindowConfigurator: NSViewRepresentable {
 /// Owns the overlay's observation scope: reads `controller.statistics` in its
 /// own body, so each sample re-renders only these tiles. One sample a second is
 /// enough, because it counts every drop in that second and its worst client
-/// time sets the warning. Each redraw costs the stream a frame: at 8 a second,
-/// 3% of a 240 Hz display's refreshes repeated a picture.
+/// time sets the warning. Each redraw costs a fullscreen stream about 2 frames
+/// at 240 Hz: 238 of 240 shown with one redraw a second. An overlay that's on
+/// screen & doesn't change costs none.
 private struct StatisticsHUD: View {
     let controller: StreamController
 
@@ -1946,9 +2033,23 @@ struct StatisticsOverlay: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.white.opacity(0.10)))
+        .background { backing }
+        // A sample that lands in the same update as a status or capture change
+        // would inherit that change's 0.22 to 0.28 s animation, & every step
+        // of it is a redraw above the video. Without one, the new text
+        // replaces the old in a single commit.
+        .transaction { $0.animation = nil }
         .accessibilityElement(children: .combine)
+    }
+
+    /// One flat colour & a hairline, sized to the tiles. No shadow, & no
+    /// material or blur, which the window server recomputes from the video
+    /// underneath on every refresh.
+    private var backing: some View {
+        RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .fill(.black.opacity(0.55))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(.white.opacity(0.10)))
     }
 
     /// The live HDR state. "on N.N" is HDR frames on a display with N.N x SDR
@@ -1967,6 +2068,22 @@ struct StatisticsOverlay: View {
     }
 
     private func stat(_ label: String, _ value: String, compact: Bool = false, warning: Bool = false) -> some View {
+        StatisticTile(label: label, value: value, compact: compact, warning: warning)
+            .equatable()
+    }
+}
+
+/// One label over one number. The overlay's body runs on every sample: a
+/// sample carries more fields than the overlay shows, & one of them always
+/// moved. A tile is compared by the text & colour it shows, so "FPS 240" twice
+/// running doesn't run this body or touch its two text layers.
+private struct StatisticTile: View, Equatable {
+    let label: String
+    let value: String
+    let compact: Bool
+    let warning: Bool
+
+    var body: some View {
         VStack(spacing: 1) {
             Text(label)
                 .font(.system(size: compact ? 8 : 9, weight: .semibold))

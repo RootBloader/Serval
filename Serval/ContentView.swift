@@ -78,7 +78,6 @@ enum HostBrowserLayout {
 struct ContentView: View {
     @Bindable var model: AppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.displayScale) private var displayScale
     @Environment(StreamPreferences.self) private var preferences
 
     var body: some View {
@@ -86,22 +85,17 @@ struct ContentView: View {
         // NSWindow. Keeping the browser mounted preserves its exact frame
         // while the stream covers it.
         ZStack {
-            browser
-                // The browser's blurs sample the desktop. Visible under
-                // fullscreen video, they cost 24 drawing passes per frame,
-                // enough to overheat a fanless Mac in three minutes. Don't
-                // animate this: the closing dissolve fades the stream over a
-                // browser that is already opaque.
-                .opacity(model.activeStream?.hasStreamed == true ? 0 : 1)
-                .allowsHitTesting(model.activeStream == nil)
-                .accessibilityHidden(model.activeStream != nil)
-
-            if let stream = model.activeStream,
-               stream.isStreamEstablished, stream.isFullscreen {
-                SteadyLoadBlur()
-                    .frame(maxWidth: 1800 / displayScale, maxHeight: 1800 / displayScale)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+            // Only Advanced Profiling takes the browser out while streaming.
+            if model.activeStream?.hasStreamed != true || preferences.draws(.hostList) {
+                browser
+                    // The browser's blurs sample the desktop. Visible under
+                    // fullscreen video, they cost 24 drawing passes per frame,
+                    // enough to overheat a fanless Mac in three minutes. Don't
+                    // animate this: the closing dissolve fades the stream over a
+                    // browser that is already opaque.
+                    .opacity(model.activeStream?.hasStreamed == true ? 0 : 1)
+                    .allowsHitTesting(model.activeStream == nil)
+                    .accessibilityHidden(model.activeStream != nil)
             }
 
             if let stream = model.activeStream {
@@ -203,42 +197,6 @@ struct ContentView: View {
         .help(isStreaming ? "End the stream and go back to the host page"
                           : "Pair with a host")
         .animation(.easeInOut(duration: 0.24), value: isStreaming)
-    }
-}
-
-/// A blur that fullscreen video covers completely, up to 1800 pixels square.
-/// With only the video to draw, an M2 lowers its graphics clock and macOS draws
-/// some frames too late for a 240 Hz display: 5 to 18% of its refreshes were
-/// skipped. This much extra drawing keeps the clock up, with 1 to 3% skipped,
-/// and ten minutes of streaming stayed cool. 1200 pixels was enough for 4:4:4
-/// but not for 4:2:0, which is lighter to draw. Windowed streams skipped 1 to
-/// 3% without it, so they don't get one.
-///
-/// At 60 Hz a late draw still fits, so it's hidden up to 120 Hz. With Reduce
-/// Transparency on, macOS draws it flat and it does nothing.
-private struct SteadyLoadBlur: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView { BlurView() }
-    func updateNSView(_ view: NSView, context: Context) {}
-
-    private final class BlurView: NSVisualEffectView {
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            NotificationCenter.default.removeObserver(self)
-            guard let window else { return }
-            material = .sidebar
-            blendingMode = .behindWindow
-            // Otherwise it stops drawing when Serval isn't the active app.
-            state = .active
-            NotificationCenter.default.addObserver(
-                self, selector: #selector(screenChanged),
-                name: NSWindow.didChangeScreenNotification, object: window)
-            screenChanged()
-        }
-
-        @objc private func screenChanged() {
-            isHidden = (window?.screen?.maximumFramesPerSecond ?? 0) <= 120
-                || ProcessInfo.processInfo.isLowPowerModeEnabled
-        }
     }
 }
 

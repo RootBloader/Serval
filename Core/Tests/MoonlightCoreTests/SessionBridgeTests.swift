@@ -623,6 +623,71 @@ private func withPublishedBridge(_ body: (SessionBridge, RecordingVideoRenderer,
         }
     }
 
+    @Test func aClipPlaysOnALoopUntilItIsStopped() async throws {
+        let video = RecordingVideoRenderer()
+        let session = StreamSession(video: video, audio: RecordingAudioRenderer())
+        let events = session.makeEvents()
+        try await session.replay(try clip(frames: 3))
+        #expect(await eventually { video.log.withLock { $0.frames.count } >= 7 })
+        await #expect(throws: SessionError.self) {
+            try await session.replay(try clip(frames: 1))
+        }
+        await session.stop()
+
+        let log = video.log.withLock { $0 }
+        #expect(log.setups == [RecordedVideoSetup(format: .h265Main10, width: 640, height: 360, refreshRate: 240)])
+        #expect(log.starts == 1 && log.stops == 1 && log.cleanups == 1)
+        #expect(log.frames.prefix(7).map { $0.buffers[0].bytes } == [[1], [2], [3], [1], [2], [3], [1]])
+        // A loop is new frames, not the old ones again.
+        #expect(log.frames.map(\.timing.frameNumber) == Array(1...log.frames.count))
+        #expect(log.frames.allSatisfy { $0.timing.receptionMilliseconds == 0.5 })
+        #expect(!ActiveSession.isPublished)
+        #expect(HDRMetadata.replayed.withLock { $0 } == nil)
+
+        var seen: [SessionEvent] = []
+        for await event in events { seen.append(event) }
+        #expect(seen == [.connected, .terminated(.graceful)])
+    }
+
+    @Test func aRefusedClipFrameStartsAgainAtTheKeyframe() async throws {
+        let video = RecordingVideoRenderer()
+        video.log.withLock { $0.acceptsFrames = false }
+        let session = StreamSession(video: video, audio: RecordingAudioRenderer())
+        try await session.replay(try clip(frames: 3))
+        #expect(await eventually { video.log.withLock { $0.frames.count } >= 3 })
+        await session.stop()
+        #expect(video.log.withLock { $0.frames.allSatisfy { $0.buffers[0].bytes == [1] } })
+    }
+
+    @Test func aClipThisMacCannotDecodeLeavesTheSessionReady() async throws {
+        let video = RecordingVideoRenderer()
+        video.log.withLock { $0.acceptsSetup = false }
+        let session = StreamSession(video: video, audio: RecordingAudioRenderer())
+        await #expect(throws: StreamClip.ClipError.notPlayable) {
+            try await session.replay(try clip(frames: 1))
+        }
+        #expect(!ActiveSession.isPublished)
+        video.log.withLock { $0.acceptsSetup = true }
+        try await session.replay(try clip(frames: 1))
+        await session.stop()
+    }
+
+    private func clip(frames: Int) throws -> StreamClip {
+        try StreamClip(
+            header: .init(format: VideoFormat.h265Main10.rawValue, width: 640, height: 360,
+                          refreshRate: 240,
+                          hdrMetadata: .init(masteringDisplay: Data(count: 24)),
+                          frames: (1...frames).map { number in
+                              .init(timing: VideoFrameTiming(
+                                        frameNumber: number, receiveTimeUs: 1_000, enqueueTimeUs: 1_500,
+                                        presentationTimeUs: 0, rtpTimestamp: 0,
+                                        hostProcessingMilliseconds: 1),
+                                    isKeyframe: number == 1,
+                                    units: [.init(type: .picture, length: 1)])
+                          }),
+            payload: Data((1...UInt8(frames)).map { $0 }))
+    }
+
     @Test func aTargetTheCoreWouldRejectFailsBeforeAnyConnection() async {
         let session = StreamSession(video: RecordingVideoRenderer(), audio: RecordingAudioRenderer())
 

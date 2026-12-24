@@ -48,102 +48,6 @@ final class MainThreadStallProbe {
     }
 }
 
-/// Watches the display's extended-range state far faster than the 1 Hz tape
-/// can, because "the picture flashes several times a second" is invisible to a
-/// once-a-second sample: a signal that alternates between samples reads as a
-/// constant, which is how four HDR fixes got argued from tapes that could not
-/// see the thing being argued about.
-///
-/// Two questions, neither answerable from the existing statistics. Is the
-/// display's EDR headroom moving inside a second? And does the layer's dynamic
-/// range ever differ from what the negotiated format says it should be. Sixty
-/// reads a second of two properties, so it runs only under Advanced Profiling,
-/// the same bar the main-thread stall probe sits behind.
-@MainActor
-final class DisplayColorProbe {
-    private static let intervalMilliseconds = 16
-    private var timer: DispatchSourceTimer?
-
-    private var minHeadroom = Double.infinity
-    private var maxHeadroom = 0.0
-    private var headroomChanges = 0
-    private var lastHeadroom = Double.nan
-    /// Times the layer's own dynamic range was seen to change.
-    private var layerChanges = 0
-    /// Times it was seen disagreeing with the negotiated stream range.
-    private var layerDisagreements = 0
-    private var lastLayerIsHigh: Bool?
-
-    struct Reading {
-        var minHeadroom = 1.0
-        var maxHeadroom = 1.0
-        var headroomChanges = 0
-        var layerChanges = 0
-        var layerDisagreements = 0
-    }
-
-    /// - Parameters:
-    ///   - headroom: the current EDR headroom of the screen the stream is on.
-    ///   - layerIsHigh: what the display layer's dynamic range reads as now.
-    ///   - layerExpected: what the negotiated format says the layer should report.
-    func start(headroom: @escaping @MainActor () -> Double,
-               layerIsHigh: @escaping @MainActor () -> Bool,
-               layerExpected: @escaping @MainActor () -> Bool) {
-        stop()
-        let timer = DispatchSource.makeTimerSource(flags: .strict, queue: .main)
-        timer.schedule(deadline: .now() + .milliseconds(Self.intervalMilliseconds),
-                       repeating: .milliseconds(Self.intervalMilliseconds),
-                       leeway: .milliseconds(2))
-        timer.setEventHandler { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                let value = headroom()
-                if value < self.minHeadroom { self.minHeadroom = value }
-                if value > self.maxHeadroom { self.maxHeadroom = value }
-                if !self.lastHeadroom.isNaN, abs(value - self.lastHeadroom) > 0.01 {
-                    self.headroomChanges += 1
-                }
-                self.lastHeadroom = value
-
-                let isHigh = layerIsHigh()
-                if let last = self.lastLayerIsHigh, last != isHigh { self.layerChanges += 1 }
-                self.lastLayerIsHigh = isHigh
-                if isHigh != layerExpected() { self.layerDisagreements += 1 }
-            }
-        }
-        timer.resume()
-        self.timer = timer
-    }
-
-    func stop() {
-        timer?.cancel()
-        timer = nil
-        reset()
-        lastHeadroom = .nan
-        lastLayerIsHigh = nil
-    }
-
-    /// The last second, then the window starts over. The last-seen values are
-    /// deliberately kept across the reset so a change spanning two windows is
-    /// still counted once.
-    func take() -> Reading {
-        defer { reset() }
-        return Reading(minHeadroom: minHeadroom.isFinite ? minHeadroom : 1,
-                       maxHeadroom: maxHeadroom > 0 ? maxHeadroom : 1,
-                       headroomChanges: headroomChanges,
-                       layerChanges: layerChanges,
-                       layerDisagreements: layerDisagreements)
-    }
-
-    private func reset() {
-        minHeadroom = .infinity
-        maxHeadroom = 0
-        headroomChanges = 0
-        layerChanges = 0
-        layerDisagreements = 0
-    }
-}
-
 /// One stream's diagnostics, all of it landing in that stream's own
 /// `session-<epoch>.log`.
 ///
@@ -385,7 +289,9 @@ final class StreamDiagnostics {
             "height": settings.height,
             "fps": settings.fps,
             "bitrateKbps": settings.bitrateKbps,
-            "vsync": settings.vSyncEnabled ? 1 : 0,
+            // Which event loop this launch's `ev` & `gapW` were measured
+            // under, so two tapes can be compared without the app log.
+            "unsyncedEvents": UnsyncedEvents.isRegistered ? 1 : 0,
             "legend": [
                 "t": "epoch seconds",
                 "ev": "captured mouse-motion events observed this second (NSEvent path, whether or not the router sent them)",
@@ -405,40 +311,24 @@ final class StreamDiagnostics {
                 "wait": "mouse-motion ms from NSEvent stamp to Serval's AppKit monitor",
                 "waitW": "AppKit-delivery share of the single worst mouse-motion event",
                 "stallM": "worst main-thread heartbeat stall ms this second",
-                "gapW": "largest gap ms between consecutively observed mouse-motion events",
+                "gapW": "largest gap ms between consecutively observed mouse-motion events, by arrival at Serval's AppKit monitor and not by NSEvent stamp; pauses under 1 s count, so read it in seconds of continuous motion, where it sits at one main-display refresh when unsyncedEvents is 0",
                 "cap": "1 while the pointer was captured (ages only record then)",
                 "rel": "1 in relative (Game) pointer mode, 0 in absolute (Desktop)",
                 "tr": "motion transports seen this second: o ordinary, n normalized, a absolute, s suspended; more than one letter means the second straddled a change",
                 "dW": "motion magnitude of the worst-age event",
                 "dSum": "total motion magnitude this second",
                 "staleDrop": "motion events this second whose NSEvent stamp was already old on arrival; counted, not dropped, and 16 in one second is the delay-batching bout PERF-002 and PERF-003 split between them",
-                "nsDY": "signed sum of the NSEvent mouse deltaY the router acted on this second, positive downward",
-                "gcDY": "the same for GameController, after Serval's inversion; both count on the same rule, so the opposite sign to nsDY over a second of real motion means that inversion is backwards",
                 "hdrReq": "1 when this session asked the host for HDR",
                 "hdrAct": "1 when the arriving frames actually resolve to HDR (PQ)",
                 "edr": "the display's current EDR headroom this second",
-                "edrLo": "lowest EDR headroom seen this second, watched at 60 Hz",
-                "edrHi": "highest EDR headroom seen this second, watched at 60 Hz",
-                "edrX": "times the EDR headroom moved this second",
-                "layX": "times the layer's own dynamic range changed this second",
-                "layBad": "60 Hz reads where the layer's range disagreed with what Serval asked for",
                 "pqf": "frames this second that resolved to HDR (PQ)",
                 "sdrf": "frames this second that resolved to any SDR shape",
                 "tagX": "times the per-frame colour tag changed this second",
                 "bitX": "times the core's raw hdrActive bit changed this second",
-                "layW": "times Serval wrote the layer's dynamic range this second",
                 "mdOk": "HDR metadata reads accepted this second",
                 "mdRej": "HDR metadata reads rejected for zero mastering luminance",
                 "push": "setHdrMode pushes the host sent this second",
                 "vflush": "times the display renderer was found failed and flushed",
-                "lumN": "decoded HDR frames whose sparse luma grid was sampled",
-                "lumLo": "lowest sampled-frame mean luma code this second, normalized to video range",
-                "lumHi": "highest sampled-frame mean luma code this second, normalized to video range",
-                "lumSpan": "decoded-picture brightness range inside this second (lumHi minus lumLo)",
-                "lumJump": "largest mean-luma change between consecutive sampled frames",
-                "lumPulse": "largest median pixel shift when at least 75% of the grid moved one way",
-                "lumPulseN": "coherent whole-picture shifts of at least 0.005 this second",
-                "lumSkip": "probe samples declined because its one background read was still busy",
                 "rtt": "ENet round trip ms", "var": "ENet RTT variance ms",
                 "host": "mean host frame ms", "hostW": "worst host frame ms",
                 "net": "mean core-reported network reception ms",
@@ -447,8 +337,8 @@ final class StreamDiagnostics {
                 "cvF": "frames paced against CVDisplayLink this second",
                 "cvPer": "mean ms between Core Video output timestamps",
                 "cvLead": "mean ms from callback time to Core Video's predicted output time",
-                "cvWait": "mean ms a decoded frame waited in the v-sync presenter",
-                "cvWaitW": "worst decoded-frame wait in the v-sync presenter",
+                "cvWait": "mean ms a decoded frame waited for its refresh",
+                "cvWaitW": "worst decoded-frame wait for its refresh",
                 "cvLate": "mean ms enqueue ran past the last safe moment for its refresh; on-time frames count zero",
                 "cvMiss": "paced frames enqueued after the last safe moment for their refresh",
                 "aDep": "audio ring depth ms at this sample",
@@ -500,33 +390,17 @@ final class StreamDiagnostics {
             "dW": round1(s.worstEventDeltaMagnitude),
             "dSum": round1(s.deltaMagnitudeTotal),
             "staleDrop": s.staleMotionDropped,
-            "nsDY": round1(s.appKitDeltaYSum),
-            "gcDY": round1(s.gameControllerDeltaYSum),
             "hdrReq": s.hdrRequested ? 1 : 0,
             "hdrAct": s.hdrActive ? 1 : 0,
             "edr": round1(s.edrHeadroom),
-            "edrLo": round1(s.edrHeadroomMin),
-            "edrHi": round1(s.edrHeadroomMax),
-            "edrX": s.edrHeadroomChanges,
-            "layX": s.layerRangeChanges,
-            "layBad": s.layerRangeDisagreements,
             "pqf": s.color.pqFrames,
             "sdrf": s.color.sdrFrames,
             "tagX": s.color.tagChanges,
             "bitX": s.color.hdrBitChanges,
-            "layW": s.color.layerWrites,
             "mdOk": s.color.metadataAccepted,
             "mdRej": s.color.metadataRejected,
             "push": s.color.hostPushes,
             "vflush": s.color.rendererFlushes,
-            "lumN": s.color.lumaSamples,
-            "lumLo": round4(s.color.lumaMeanMin),
-            "lumHi": round4(s.color.lumaMeanMax),
-            "lumSpan": round4(s.color.lumaMeanMax - s.color.lumaMeanMin),
-            "lumJump": round4(s.color.lumaMaxJump),
-            "lumPulse": round4(s.color.lumaMaxPulse),
-            "lumPulseN": s.color.lumaPulseCount,
-            "lumSkip": s.color.lumaSamplesSkipped,
             "rtt": s.roundTripMilliseconds.map(Int.init) ?? -1,
             "var": s.jitterMilliseconds.map(Int.init) ?? -1,
             "host": round1(s.hostMilliseconds),
@@ -591,10 +465,6 @@ final class StreamDiagnostics {
         (value * 100).rounded() / 100
     }
 
-    private func round4(_ value: Double) -> Double {
-        (value * 10_000).rounded() / 10_000
-    }
-
     // MARK: - Summary
 
     private static func settled(_ values: [Double]) -> [Double] {
@@ -651,7 +521,6 @@ final class StreamDiagnostics {
             "bitrate=\(settings.bitrateKbps)",
             "hdr=\(settings.requestsHDR ? 1 : 0)",
             "yuv444=\(settings.supportedVideoFormats.isSubset(of: .anyYUV444) ? 1 : 0)",
-            "vsync=\(settings.vSyncEnabled ? 1 : 0)",
             "cap=\(bitrateScope == .remote && bitrateIsAutomatic ? "remote" : "none")",
             "seconds=\(Self.format(seconds, places: 0))",
             "samples=\(Self.settled(fps).count)",

@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreMedia
 import CMoonlight
 import CoreVideo
@@ -277,30 +278,24 @@ private func timing(frame: Int, presentationUs: UInt64) -> VideoFrameTiming {
         #expect(renderer.statistics.framesDecoded == 0)
     }
 
-    @Test func theLayersExpectedDynamicRangeIsTheSessionsDepthAndNothingElse() {
+    @Test func theLayersDynamicRangeIsTheSessionsDepthAndNothingElse() {
         let renderer = VideoToolboxRenderer()
         // A 10-bit negotiated format means HDR was requested: the negotiation
         // strips every 10-bit profile when it was not, so depth and HDR are
         // the same fact by the time setup sees a format.
         #expect(renderer.setup(format: .h265Main10, width: 1920, height: 1080, refreshRate: 60))
-        #expect(renderer.layerExpectedExtendedRange)
+        #expect(renderer.displayLayer.preferredDynamicRange == .high)
 
-        // Frames do not move the expected session range. The display layer is
-        // left to derive its actual range from each buffer's color space.
+        // Frames do not move the range the session asked the layer for.
         withVideoBuffers([(.picture, annexB([0x41, 0xAA]))]) { buffers in
             _ = renderer.submit(units: buffers, timing: timing(frame: 1, presentationUs: 0))
         }
-        #expect(renderer.layerExpectedExtendedRange)
+        #expect(renderer.displayLayer.preferredDynamicRange == .high)
 
-        // An 8-bit session cannot carry HDR, so standard range is expected.
+        // An 8-bit session cannot carry HDR, so it asks for standard range.
         #expect(renderer.setup(format: .h265, width: 1920, height: 1080, refreshRate: 60))
-        #expect(!renderer.layerExpectedExtendedRange)
-
-        // Ending the stream clears the expectation with the rest of its state.
-        #expect(renderer.setup(format: .h265Main10, width: 1920, height: 1080, refreshRate: 60))
-        #expect(renderer.layerExpectedExtendedRange)
+        #expect(renderer.displayLayer.preferredDynamicRange == .standard)
         renderer.cleanup()
-        #expect(!renderer.layerExpectedExtendedRange)
     }
 
     @Test func setupRefusesWhatItCannotDecode() {
@@ -411,27 +406,6 @@ private func timing(frame: Int, presentationUs: UInt64) -> VideoFrameTiming {
         renderer.cleanup()
     }
 
-    /// Only a 10-bit stream can carry HDR, and only one that asked for exact
-    /// HDR leaves the video layer.
-    @Test(arguments: [(VideoFormat.h265Main10, true, true), (.h265Main10, false, false), (.h265, true, false)])
-    func exactHDRShowsFramesOnItsOwnLayer(format: VideoFormat, exactHDR: Bool, usesExact: Bool) throws {
-        let renderer = VideoToolboxRenderer(exactHDR: exactHDR)
-        let exact = try #require(renderer.displayLayer as? StreamLayer).exact
-        #expect(renderer.setup(format: format, width: 128, height: 128, refreshRate: 60))
-        renderer.start()
-        withVideoBuffers([(.vps, annexB(HEVC.vps)),
-                          (.sps, annexB(HEVC.sps)),
-                          (.pps, annexB(HEVC.pps)),
-                          (.picture, annexB(HEVC.sei) + annexB(HEVC.slice))]) { buffers in
-            #expect(renderer.submit(units: buffers, timing: timing(frame: 1, presentationUs: 16)))
-        }
-        renderer.drain()
-        #expect(renderer.statistics.framesDecoded == 1)
-        #expect(exact.isHidden == !usesExact)
-        #expect((exact.contents != nil) == usesExact)
-        renderer.cleanup()
-    }
-
     @Test func aCorruptFrameAsksForAnIdr() {
         let renderer = VideoToolboxRenderer()
         #expect(renderer.setup(format: .h264, width: 128, height: 128, refreshRate: 60))
@@ -479,6 +453,9 @@ private func timing(frame: Int, presentationUs: UInt64) -> VideoFrameTiming {
             withVideoBuffers(idr) { buffers in
                 #expect(renderer.submit(units: buffers, timing: timing(frame: frame, presentationUs: UInt64(frame) * 16_000)))
             }
+            // One at a time: the presenter shows the newest decoded frame &
+            // drops any still queued behind it.
+            renderer.drain()
         }
         // One undecodable frame on the end, so submitted and decoded part ways.
         withVideoBuffers([(.picture, [0x41, 0xAA])]) { buffers in
@@ -576,7 +553,10 @@ private func timing(frame: Int, presentationUs: UInt64) -> VideoFrameTiming {
         #expect(renderer.displayLayer === renderer.displayLayer)
     }
 
-    @Test func displaySamplesUseHostTimeAndImmediateDisplay() throws {
+    /// A paced sample carries its display time & waits for it. One with no
+    /// refresh to wait for carries the host time & is marked to replace the
+    /// picture at once.
+    @Test func displaySamplesCarryADisplayTimeOrAreMarkedImmediate() throws {
         var createdPixelBuffer: CVPixelBuffer?
         #expect(CVPixelBufferCreate(kCFAllocatorDefault, 16, 16,
                                     kCVPixelFormatType_32BGRA, nil,
@@ -590,26 +570,37 @@ private func timing(frame: Int, presentationUs: UInt64) -> VideoFrameTiming {
             formatDescriptionOut: &createdDescription) == noErr)
         let description = try #require(createdDescription)
 
+        func isMarkedImmediate(_ sample: CMSampleBuffer) -> Bool {
+            guard let attachments = CMSampleBufferGetSampleAttachmentsArray(
+                sample, createIfNecessary: false),
+                  CFArrayGetCount(attachments) > 0 else { return false }
+            let first = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0),
+                                      to: CFDictionary.self)
+            return CFDictionaryContainsKey(
+                first,
+                Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque())
+        }
+
         let hostTime: UInt64 = 123_456_789
-        let sample = try #require(MoonlightDisplaySample.make(
+        let displayTime: Int64 = 987_654_321_000
+        let timed = try #require(MoonlightDisplaySample.make(
+            imageBuffer: pixelBuffer,
+            formatDescription: description,
+            hostTime: hostTime,
+            displayTime: displayTime))
+        #expect(CMSampleBufferGetPresentationTimeStamp(timed)
+            == CMTime(value: displayTime, timescale: 1_000_000_000))
+        #expect(!CMSampleBufferGetDuration(timed).isValid)
+        #expect(!isMarkedImmediate(timed))
+
+        let immediate = try #require(MoonlightDisplaySample.make(
             imageBuffer: pixelBuffer,
             formatDescription: description,
             hostTime: hostTime))
-        #expect(CMSampleBufferGetPresentationTimeStamp(sample)
+        #expect(CMSampleBufferGetPresentationTimeStamp(immediate)
             == CMClockMakeHostTimeFromSystemUnits(hostTime))
-        #expect(!CMSampleBufferGetDuration(sample).isValid)
-
-        if let attachments = CMSampleBufferGetSampleAttachmentsArray(
-            sample, createIfNecessary: false),
-           CFArrayGetCount(attachments) > 0 {
-            let first = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0),
-                                      to: CFDictionary.self)
-            #expect(CFDictionaryContainsKey(
-                first,
-                Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque()))
-        } else {
-            Issue.record("display sample has no attachment dictionary")
-        }
+        #expect(!CMSampleBufferGetDuration(immediate).isValid)
+        #expect(isMarkedImmediate(immediate))
     }
 
     @Test func supportedFormatsCarryTheSdrFloorAndGateAv1OnHardware() {
@@ -686,13 +677,13 @@ private func timing(frame: Int, presentationUs: UInt64) -> VideoFrameTiming {
         #expect(sample.events.isEmpty)
 
         tape.setRecordsEvents(true)
-        tape.note(.layer, "standard -> high", atNanoseconds: 1_750_000_000)
+        tape.note(.flush, "renderer failed", atNanoseconds: 1_750_000_000)
         sample = tape.take()
-        #expect(sample.layerWrites == 1)
+        #expect(sample.rendererFlushes == 1)
         #expect(sample.events.count == 1)
         // Stamped in milliseconds from the anchor, so a line says when.
         #expect(sample.events[0].contains("750.0"))
-        #expect(sample.events[0].contains("layer"))
+        #expect(sample.events[0].contains("flush"))
     }
 
     @Test func aQuietSecondIsRecognisedSoItNeedNotBeLogged() {
@@ -718,35 +709,6 @@ private func timing(frame: Int, presentationUs: UInt64) -> VideoFrameTiming {
         #expect(sample.eventsDropped == 88)
     }
 
-    @Test func decodedLumaReportsRangeJumpsAndCoherentPulses() {
-        let tape = ColorTape()
-        tape.setRecordsEvents(true)
-        tape.begin(atNanoseconds: 1_000_000_000)
-        tape.recordLuma([0.20, 0.30, 0.40, 0.50], atNanoseconds: 1_100_000_000)
-        // Every point rises by the same amount: unlike ordinary local motion,
-        // this is the signature of a whole-picture brightness pulse.
-        tape.recordLuma([0.22, 0.32, 0.42, 0.52], atNanoseconds: 1_133_000_000)
-        tape.countLumaSampleSkipped()
-
-        let sample = tape.take()
-        #expect(sample.lumaSamples == 2)
-        #expect(abs(sample.lumaMeanMin - 0.35) < 0.0001)
-        #expect(abs(sample.lumaMeanMax - 0.37) < 0.0001)
-        #expect(abs(sample.lumaMaxJump - 0.02) < 0.0001)
-        #expect(abs(sample.lumaMaxPulse - 0.02) < 0.0001)
-        #expect(sample.lumaPulseCount == 1)
-        #expect(sample.lumaSamplesSkipped == 1)
-        #expect(sample.events.count == 2)
-        #expect(sample.events[1].contains("luma"))
-        #expect(sample.events[1].contains("shift=+0.0200"))
-
-        // The previous grid survives the one-second drain so a pulse across a
-        // sample boundary is still measured, while the window's values reset.
-        tape.recordLuma([0.24, 0.34, 0.44, 0.54], atNanoseconds: 2_100_000_000)
-        let next = tape.take()
-        #expect(next.lumaSamples == 1)
-        #expect(next.lumaPulseCount == 1)
-    }
 }
 
 @Suite struct LowLatencyFrameQueueTests {

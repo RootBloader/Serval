@@ -14,12 +14,15 @@ import os
 ///
 /// A frame goes: Annex B buffers from the C core, length-prefixed into one
 /// `CMSampleBuffer`, through a `VTDecompressionSession` into a `CVPixelBuffer`,
-/// then onto ``displayLayer`` at the target display's next `CVDisplayLink`
-/// callback. The displayed sample carries the Mac host time at that instant,
-/// invalid duration, and a `DisplayImmediately` attachment. The display-link
-/// gate paces the stream; the attachment prevents AVFoundation from scheduling
-/// that already-paced frame a second time. The host's RTP timestamp reaches the
-/// decoder but never becomes a second playback clock in the compositor.
+/// then onto ``displayLayer`` once ``RefreshPacer`` has booked it for a refresh
+/// of the target display. The layer's timebase reads the host clock. The
+/// displayed sample has an invalid duration & a presentation time in the
+/// middle of the refresh after the one it was booked in, & macOS shows it on
+/// the first refresh at or after that time. A frame with no refresh to book,
+/// because `CVDisplayLink` reported none in the last second or `drain()` is
+/// emptying the queue, carries the current host time & a `DisplayImmediately`
+/// attachment instead. The host's RTP timestamp reaches the decoder but never
+/// times a frame on the display.
 ///
 /// ### Threading
 ///
@@ -101,23 +104,17 @@ public final class VideoToolboxRenderer: VideoRenderer {
     /// main actor. Frames go through ``videoRenderer``, the supported
     /// background-thread sink for this layer. Handing the layer reference out
     /// is what the property is for.
-    public var displayLayer: AVSampleBufferDisplayLayer { streamLayer }
-    private nonisolated(unsafe) let streamLayer: StreamLayer
+    public nonisolated(unsafe) let displayLayer: AVSampleBufferDisplayLayer
 
-    /// The Windows SDR brightness that puts Windows' white on SDR white when
-    /// ``exactHDR`` is on.
-    public static let exactReferenceWhiteNits = StreamLayer.pqReferenceWhiteNits
+    /// The PQ level the video layer puts on SDR white on an external display,
+    /// which is BT.2408's reference white. ``DisplayWhite`` starts from it.
+    public static let referenceWhiteNits = 203
 
-    /// The brightest PQ level ``exactHDR`` shows without clipping, on a
-    /// display with this much headroom.
-    public static func exactPeakNits(headroom: Double) -> Int {
-        Int((headroom * Double(exactReferenceWhiteNits)).rounded())
+    /// The brightest PQ level a display with this much headroom shows without
+    /// compressing it.
+    public static func peakNits(headroom: Double) -> Int {
+        Int((headroom * Double(referenceWhiteNits)).rounded())
     }
-
-    /// Whether a 10-bit stream bypasses the system's tone curve. SDR frames in
-    /// that stream take the same path, so a host that switches between the two
-    /// never switches layers.
-    private let exactHDR: Bool
 
     /// Frame counters, cheap enough for a HUD to poll every refresh.
     public var statistics: VideoStatistics { counters.snapshot() }
@@ -146,8 +143,8 @@ public final class VideoToolboxRenderer: VideoRenderer {
     /// this API remains synchronous and supported from the presentation queue.
     private nonisolated(unsafe) let videoRenderer: AVSampleBufferVideoRenderer
 
-    /// Holds at most three decoded frames until the target display's next
-    /// v-sync, then builds and enqueues one display sample on its own queue.
+    /// Holds at most three decoded frames until the pacer hands one over, then
+    /// builds and enqueues one display sample on its own queue.
     /// VideoToolbox's output callback never waits for the display.
     private let presenter: DisplayLinkPresenter
     /// Cross-thread handoff for the one first-frame notification per start.
@@ -220,13 +217,6 @@ public final class VideoToolboxRenderer: VideoRenderer {
     /// second picks that up without the per-frame cost.
     private static let hdrMetadataRetryNanoseconds: UInt64 = 1_000_000_000
 
-
-    /// The range the negotiated stream should make the layer report. Serval no
-    /// longer writes the layer's dynamic-range property; like Moonlight-Qt it
-    /// lets the PQ CG color space and buffer attachments drive that state.
-    /// Keeping the expected value lets Advanced Profiling detect a mismatch.
-    private nonisolated(unsafe) var layerWantsEDR = false
-
     private let state = Mutex(State())
     private let dimensions = Mutex<Dimensions?>(nil)
     private let counters: VideoCounters
@@ -235,40 +225,17 @@ public final class VideoToolboxRenderer: VideoRenderer {
     /// alternates between its samples, which is exactly the shape of the
     /// defect this exists to identify.
     private let colorTape: ColorTape
-    /// Reads a fixed, sparse grid from selected decoded HDR frames on its own
-    /// bounded queue. Off unless Advanced Profiling enables the colour tape.
-    private let lumaProbe: DecodedLumaProbe
 
     /// The last second of colour-path transitions, reset each call. Drained by
     /// the 1 Hz statistics sampler and nowhere else.
     public func takeColorSample() -> ColorSample { colorTape.take() }
 
     /// Turns on the instruments that exist only for Advanced Profiling: the
-    /// colour transition ring, decoded-luma probe, and CVDisplayLink timing.
+    /// colour transition ring and CVDisplayLink timing.
     public func setAdvancedProfilingEnabled(_ on: Bool) {
         colorTape.setRecordsEvents(on)
-        lumaProbe.setEnabled(on)
         presenter.setRecordsCVTiming(on)
     }
-
-    /// What the display layer's dynamic range reads as right now, as opposed
-    /// to what this client last asked for. Main thread, because it touches the
-    /// layer. A value that disagrees with ``layerWantsEDR`` means something
-    /// outside this client moved it.
-    ///
-    /// This only became a real comparison once ``applyLayerDynamicRange()``
-    /// started writing the property. Before that both branches were constants:
-    /// the macOS 26 branch read AVFoundation's `.high` default and so was
-    /// always true, reporting a mismatch on every 8-bit stream, and the older
-    /// branch read a property nothing in this client ever set and so was
-    /// always false.
-    @MainActor public var layerIsExtendedRange: Bool {
-        displayLayer.preferredDynamicRange != .standard
-    }
-
-    /// What the negotiated format says the layer should report after it sees
-    /// the frame's color space, for comparison against ``layerIsExtendedRange``.
-    public var layerExpectedExtendedRange: Bool { layerWantsEDR }
 
     // MARK: Asynchronous pipeline flags
     //
@@ -296,8 +263,10 @@ public final class VideoToolboxRenderer: VideoRenderer {
     public var inFlightFrames: Int {
         max(inFlight.load(ordering: .relaxed), presenter.pendingFrames)
     }
-    /// Points of interest for Instruments around submit, decode handoff, and
-    /// output-callback work before presentation pacing.
+    /// Points of interest for Instruments around receiving, submit, decode
+    /// handoff, and output-callback work before presentation pacing. Each one's
+    /// signpost ID is the frame number, so a trace can follow one frame through
+    /// every step.
     private let signposter = OSSignposter(
         logger: Logger(subsystem: "com.rootbloader.serval",
                        category: OSLog.Category.pointsOfInterest.rawValue))
@@ -335,12 +304,10 @@ public final class VideoToolboxRenderer: VideoRenderer {
     /// belongs. Nothing else here needs it, and nothing on the frame path
     /// touches the layer itself.
     @MainActor
-    public init(vSyncEnabled: Bool = false, exactHDR: Bool = false) {
-        self.exactHDR = exactHDR
+    public init() {
         let tape = ColorTape()
         colorTape = tape
-        lumaProbe = DecodedLumaProbe(tape: tape)
-        let layer = StreamLayer.make()
+        let layer = AVSampleBufferDisplayLayer()
         layer.videoGravity = .resizeAspect
         // Decoded video is opaque by construction, and `CALayer` defaults this
         // to false, so the compositor was told every frame might carry alpha and
@@ -348,7 +315,10 @@ public final class VideoToolboxRenderer: VideoRenderer {
         // by handing the layer straight to the display, but a windowed stream is
         // composited with the rest of the desktop and pays it on every frame.
         layer.isOpaque = true
-        streamLayer = layer
+        // Paced samples carry host-clock display times, so the layer's
+        // timebase has to read that clock.
+        layer.controlTimebase = Self.hostTimebase()
+        displayLayer = layer
         let renderer = layer.sampleBufferRenderer
         videoRenderer = renderer
         let counters = VideoCounters()
@@ -358,14 +328,25 @@ public final class VideoToolboxRenderer: VideoRenderer {
         let firstFrameSignal = FirstFrameSignal()
         self.firstFrameSignal = firstFrameSignal
         presenter = DisplayLinkPresenter(renderer: renderer,
-                                         exact: ExactPresenter(layer: layer.exact),
                                          counters: counters,
                                          recovery: recovery,
                                          colorTape: tape,
-                                         vSyncEnabled: vSyncEnabled,
                                          firstFramePresented: {
                                              firstFrameSignal.fire()
                                          })
+    }
+
+    /// A timebase that reads the host clock, so a sample's presentation time
+    /// is a `mach_absolute_time` moment & the layer shows it on the first
+    /// refresh at or after that.
+    private static func hostTimebase() -> CMTimebase? {
+        var timebase: CMTimebase?
+        let clock = CMClockGetHostTimeClock()
+        guard CMTimebaseCreateWithSourceClock(allocator: kCFAllocatorDefault, sourceClock: clock,
+                                              timebaseOut: &timebase) == noErr, let timebase else { return nil }
+        let now = CMClockGetTime(clock)
+        CMTimebaseSetRateAndAnchorTime(timebase, rate: 1, anchorTime: now, immediateSourceTime: now)
+        return timebase
     }
 
     deinit {
@@ -400,22 +381,20 @@ public final class VideoToolboxRenderer: VideoRenderer {
         // cover the opening transitions too: the dim-open case happens before
         // any of them.
         colorTape.begin(atNanoseconds: monotonicNanoseconds())
-        lumaProbe.beginSession()
         resetColorimetry()
-        layerWantsEDR = codec.bitDepth >= 10
-        presenter.setExact(exactHDR && layerWantsEDR)
-        applyLayerDynamicRange()
+        applyLayerDynamicRange(wantsEDR: codec.bitDepth >= 10)
         return true
     }
 
-    /// Says out loud what dynamic range this stream needs, rather than
-    /// inheriting whatever AVFoundation defaults to.
+    /// Writes the dynamic range this stream needs, `.high` for a 10-bit
+    /// format & `.standard` for an 8-bit one, rather than inheriting whatever
+    /// AVFoundation defaults to.
     ///
     /// Moonlight-Qt does not write it, and the decoded buffer's PQ colour space
     /// opts the layer in by itself, but leaving it alone is not neutral.
     /// Measured on macOS 26: a freshly allocated `AVSampleBufferDisplayLayer`
-    /// reports `.high` — unlike a plain `CALayer`, which reports `.standard` —
-    /// so an 8-bit SDR stream would inherit an HDR opt-in nobody asked for. EDR
+    /// reports `.high`, where a plain `CALayer` reports `.standard`, so an
+    /// 8-bit SDR stream would inherit an HDR opt-in nobody asked for. EDR
     /// mode is screen-global, stated in `CAMetalLayer.h`: "If any rendering
     /// context on the screen has this enabled, all content will be clamped to
     /// its NSScreen's maximumExtendedDynamicRangeColorComponentValue rather
@@ -433,14 +412,11 @@ public final class VideoToolboxRenderer: VideoRenderer {
     /// a transaction nothing commits, so the change never reaches the screen.
     /// `setup` runs on the core's thread, and this happens once per stream, so
     /// the hop costs nothing.
-    private func applyLayerDynamicRange() {
-        let wantsEDR = layerWantsEDR
-        let showsExact = exactHDR && wantsEDR
-        nonisolated(unsafe) let layer = streamLayer
+    private func applyLayerDynamicRange(wantsEDR: Bool) {
+        nonisolated(unsafe) let layer = displayLayer
         let apply: @Sendable () -> Void = {
             MainActor.assumeIsolated {
                 layer.preferredDynamicRange = wantsEDR ? .high : .standard
-                layer.exact.isHidden = !showsExact
             }
         }
         if Thread.isMainThread { apply() } else { DispatchQueue.main.async(execute: apply) }
@@ -459,7 +435,6 @@ public final class VideoToolboxRenderer: VideoRenderer {
 
     public func cleanup() {
         dimensions.withLock { $0 = nil }
-        lumaProbe.endSession()
         presenter.stop()
         state.withLock { state in
             state.invalidateSession()
@@ -472,7 +447,6 @@ public final class VideoToolboxRenderer: VideoRenderer {
         presentedColorSpace = nil
         presentationRecovery.needsIDR.store(false, ordering: .releasing)
         resetColorimetry()
-        layerWantsEDR = false
         ServalVideoRendererFlush(videoRenderer)
     }
 
@@ -530,7 +504,12 @@ public final class VideoToolboxRenderer: VideoRenderer {
     // MARK: - Frames
 
     public func submit(units: [VideoBuffer], timing: VideoFrameTiming) -> Bool {
-        let interval = signposter.beginInterval("submit")
+        let frameID = OSSignpostID(frame: timing.frameNumber)
+        // An event with a duration, because the frame's first packet arrived
+        // before this call & a signpost can't be backdated.
+        signposter.emitEvent("receive", id: frameID,
+                             "\(timing.enqueueTimeUs &- timing.receiveTimeUs) us")
+        let interval = signposter.beginInterval("submit", id: frameID)
         defer { signposter.endInterval("submit", interval) }
 
         counters.countSubmitted()
@@ -770,7 +749,7 @@ public final class VideoToolboxRenderer: VideoRenderer {
     /// Hands one sample to VideoToolbox asynchronously and reports whether it
     /// was accepted. The output callback tags the decoded buffer and transfers
     /// it, with its ``FrameContext`` timing values, to the presenter. The
-    /// presenter records successful enqueue and latency at v-sync. Asynchronous
+    /// presenter records the enqueue and its latency at the handover. Asynchronous
     /// decode is what makes CAPABILITY_DIRECT_SUBMIT honest: this call runs on
     /// the core's receive thread, and a synchronous 2-to-4 ms decode there
     /// would stall packet reception at 240 fps.
@@ -780,9 +759,7 @@ public final class VideoToolboxRenderer: VideoRenderer {
                            state: inout State) -> Bool {
         let context = FrameContext(colorimetry: pendingColorimetry,
                                    hdrBlobs: pendingColorimetry.isHDR ? hdrMetadata : nil,
-                                   receiveTimeUs: timing.receiveTimeUs,
-                                   receptionMilliseconds: timing.receptionMilliseconds,
-                                   hostProcessingMilliseconds: timing.hostProcessingMilliseconds)
+                                   timing: timing)
         let refcon = Unmanaged.passRetained(context).toOpaque()
         // The depth including this frame is the window's candidate maximum.
         // Recorded here, on the grow side, because the callback only ever
@@ -792,7 +769,8 @@ public final class VideoToolboxRenderer: VideoRenderer {
         // This now times the handoff to VideoToolbox, not the decode itself,
         // which runs concurrently and surfaces in the client latency number
         // instead. A rising value here means the submit path, not the decoder.
-        let interval = signposter.beginInterval("decode")
+        let interval = signposter.beginInterval(
+            "decode", id: OSSignpostID(frame: timing.frameNumber))
         let began = monotonicNanoseconds()
         let status = VTDecompressionSessionDecodeFrame(
             session,
@@ -1028,7 +1006,8 @@ public final class VideoToolboxRenderer: VideoRenderer {
         guard status == noErr, let imageBuffer,
               infoFlags.isDisjoint(with: [.frameDropped, .frameInterrupted]) else { return false }
 
-        let interval = signposter.beginInterval("output")
+        let interval = signposter.beginInterval(
+            "output", id: OSSignpostID(frame: context.timing.frameNumber))
         defer { signposter.endInterval("output", interval) }
 
         // Tag the decoded buffer with its colour signalling before anything
@@ -1042,9 +1021,6 @@ public final class VideoToolboxRenderer: VideoRenderer {
         // colour tag. Driving it per frame is what produced the flashing this
         // client has now shipped four fixes for.
         tag(imageBuffer: imageBuffer, colorimetry: context.colorimetry, hdrBlobs: context.hdrBlobs)
-        lumaProbe.observe(imageBuffer: imageBuffer,
-                          isHDR: context.colorimetry.isHDR,
-                          atNanoseconds: monotonicNanoseconds())
 
         if presentedFormatDescription.map({
             !CMVideoFormatDescriptionMatchesImageBuffer($0, imageBuffer: imageBuffer)
@@ -1060,9 +1036,7 @@ public final class VideoToolboxRenderer: VideoRenderer {
 
         return presenter.submit(imageBuffer: imageBuffer,
                                 formatDescription: description,
-                                receiveTimeUs: context.receiveTimeUs,
-                                receptionMilliseconds: context.receptionMilliseconds,
-                                hostProcessingMilliseconds: context.hostProcessingMilliseconds)
+                                timing: context.timing)
     }
 
     /// The end of VideoToolbox's part of one frame's life. A successful output
@@ -1142,18 +1116,22 @@ public final class VideoToolboxRenderer: VideoRenderer {
 
 }
 
-/// Builds the display sample handed to `AVSampleBufferDisplayLayer`: current
-/// Mac host time, invalid duration, and immediate display. The presenter has
-/// already waited for `CVDisplayLink`, so asking AVFoundation to schedule this
-/// frame again only adds a second presentation delay. Internal so the contract
-/// can be tested without a running stream or display link.
+/// Builds the display sample handed to `AVSampleBufferDisplayLayer`, with an
+/// invalid duration. With a `displayTime`, in nanoseconds on the host clock,
+/// that's its presentation time: a layer whose timebase reads the host clock
+/// keeps the sample until the first refresh at or after it. Every paced frame
+/// has one. Without one the sample carries `hostTime` & a `DisplayImmediately`
+/// attachment, & replaces the picture as soon as the layer has it. Internal so
+/// both forms can be tested without a running stream or display link.
 enum MoonlightDisplaySample {
     static func make(imageBuffer: CVImageBuffer,
                      formatDescription: CMVideoFormatDescription,
-                     hostTime: UInt64 = mach_absolute_time()) -> CMSampleBuffer? {
+                     hostTime: UInt64 = mach_absolute_time(),
+                     displayTime: Int64? = nil) -> CMSampleBuffer? {
         var timing = CMSampleTimingInfo(
             duration: .invalid,
-            presentationTimeStamp: CMClockMakeHostTimeFromSystemUnits(hostTime),
+            presentationTimeStamp: displayTime.map { CMTime(value: $0, timescale: 1_000_000_000) }
+                ?? CMClockMakeHostTimeFromSystemUnits(hostTime),
             decodeTimeStamp: .invalid)
         var sample: CMSampleBuffer?
         guard CMSampleBufferCreateReadyWithImageBuffer(
@@ -1163,7 +1141,7 @@ enum MoonlightDisplaySample {
             sampleTiming: &timing,
             sampleBufferOut: &sample) == noErr,
               let sample else { return nil }
-        if let attachments = CMSampleBufferGetSampleAttachmentsArray(
+        if displayTime == nil, let attachments = CMSampleBufferGetSampleAttachmentsArray(
             sample, createIfNecessary: true),
            CFArrayGetCount(attachments) > 0 {
             let first = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0),
@@ -1246,21 +1224,22 @@ struct LowLatencyFrameQueue<Element> {
     }
 }
 
-/// With V-Sync on, ``RefreshPacer`` gives each refresh one frame, timed by
-/// `CVDisplayLink`. It shows the newest decoded picture and sheds older ones,
-/// because the glass cannot display a backlog and replaying it only turns a
-/// transient stall into standing latency. With V-Sync off, the queue preserves
-/// order and hands frames to the renderer as soon as they arrive. Neither mode
-/// blocks VideoToolbox's output callback.
+/// ``RefreshPacer`` books each frame for one refresh, counted from the times
+/// `CVDisplayLink` reports, & the frame's sample carries a display time in the
+/// middle of the refresh after it. The newest decoded picture is handed over
+/// and older ones are shed, because the glass cannot display a backlog and
+/// replaying it only turns a transient stall into standing latency. Until the
+/// link reports a refresh there's none to book, so a frame is marked
+/// display-immediately and handed over the moment it's decoded. Without a
+/// running link the queue hands frames over in order the same way.
+/// VideoToolbox's output callback never blocks.
 fileprivate final class DisplayLinkPresenter: @unchecked Sendable {
     /// Both Core Foundation objects are immutable while retained here and the
     /// mutex transfers each frame as one value between decoder and presenter.
     private struct PendingFrame: @unchecked Sendable {
         let imageBuffer: CVImageBuffer
         let formatDescription: CMVideoFormatDescription
-        let receiveTimeUs: UInt64
-        let receptionMilliseconds: Double
-        let hostProcessingMilliseconds: Double
+        let timing: VideoFrameTiming
         /// Mach host time at decoded-frame submission, or zero while Advanced
         /// Profiling is off.
         let profilingSubmittedHostTime: UInt64
@@ -1273,12 +1252,12 @@ fileprivate final class DisplayLinkPresenter: @unchecked Sendable {
 
     private static let maximumPendingFrames = 3
     private nonisolated(unsafe) let renderer: AVSampleBufferVideoRenderer
-    private let exact: ExactPresenter
-    private let showsExact = Atomic<Bool>(false)
     private let counters: VideoCounters
     private let recovery: PresentationRecovery
     private let colorTape: ColorTape
-    private let vSyncEnabled: Bool
+    /// The last display time a paced sample carried. Only the presentation
+    /// queue touches it.
+    private nonisolated(unsafe) var lastDisplayTime: Int64 = 0
     private let firstFramePresented: @Sendable () -> Void
     private let queueState = Mutex(QueueState())
     private let acceptsFrames = Atomic<Bool>(false)
@@ -1313,20 +1292,15 @@ fileprivate final class DisplayLinkPresenter: @unchecked Sendable {
     private nonisolated(unsafe) var holdTimer: (any DispatchSourceTimer)?
 
     init(renderer: AVSampleBufferVideoRenderer,
-         exact: ExactPresenter,
          counters: VideoCounters,
          recovery: PresentationRecovery,
          colorTape: ColorTape,
-         vSyncEnabled: Bool,
          firstFramePresented: @escaping @Sendable () -> Void) {
         self.renderer = renderer
-        self.exact = exact
         self.counters = counters
         self.recovery = recovery
         self.colorTape = colorTape
-        self.vSyncEnabled = vSyncEnabled
         self.firstFramePresented = firstFramePresented
-        guard vSyncEnabled else { return }
         link = makeLink(displayID: nil)
         let timer = DispatchSource.makeTimerSource(flags: .strict, queue: presentationQueue)
         timer.setEventHandler { [weak self] in self?.holdEnded() }
@@ -1372,7 +1346,6 @@ fileprivate final class DisplayLinkPresenter: @unchecked Sendable {
 
         stopLinkLocked()
         selectedDisplay = displayID
-        guard vSyncEnabled else { return }
         refreshTime.store(0, ordering: .releasing)
         refreshPeriod.store(0, ordering: .relaxed)
         link = makeLink(displayID: displayID)
@@ -1381,21 +1354,16 @@ fileprivate final class DisplayLinkPresenter: @unchecked Sendable {
         }
     }
 
-    /// Set between streams, while no frame is being presented.
-    func setExact(_ on: Bool) {
-        showsExact.store(on, ordering: .releasing)
-        if !on { presentationQueue.async { [exact] in exact.clear() } }
-    }
-
     func start() {
         queueState.withLock {
             $0.frames.removeAll()
             pendingFrameCount.store(0, ordering: .relaxed)
         }
         firstFrameReported.store(false, ordering: .releasing)
-        presentationQueue.async { [weak self] in self?.pacer = RefreshPacer() }
+        presentationQueue.async { [weak self] in
+            self?.pacer = RefreshPacer()
+        }
         acceptsFrames.store(true, ordering: .releasing)
-        guard vSyncEnabled else { return }
         linkLock.lock()
         if link == nil { link = makeLink(displayID: selectedDisplay) }
         startLinkLocked()
@@ -1408,9 +1376,8 @@ fileprivate final class DisplayLinkPresenter: @unchecked Sendable {
             $0.frames.removeAll()
             pendingFrameCount.store(0, ordering: .relaxed)
         }
-        presentationQueue.async { [weak self, exact] in
+        presentationQueue.async { [weak self] in
             self?.pacer = RefreshPacer()
-            exact.releaseFrames()
         }
         linkLock.lock()
         stopLinkLocked()
@@ -1423,18 +1390,14 @@ fileprivate final class DisplayLinkPresenter: @unchecked Sendable {
     /// state; it only prevents a stale picture from growing display latency.
     func submit(imageBuffer: CVImageBuffer,
                 formatDescription: CMVideoFormatDescription,
-                receiveTimeUs: UInt64,
-                receptionMilliseconds: Double,
-                hostProcessingMilliseconds: Double) -> Bool {
+                timing: VideoFrameTiming) -> Bool {
         let result = queueState.withLock {
             state -> (accepted: Bool, evicted: Int) in
             guard acceptsFrames.load(ordering: .acquiring) else { return (false, 0) }
             let evicted = state.frames.append(PendingFrame(
                 imageBuffer: imageBuffer,
                 formatDescription: formatDescription,
-                receiveTimeUs: receiveTimeUs,
-                receptionMilliseconds: receptionMilliseconds,
-                hostProcessingMilliseconds: hostProcessingMilliseconds,
+                timing: timing,
                 profilingSubmittedHostTime: recordsCVTiming.load(ordering: .acquiring)
                     ? mach_absolute_time() : 0))
             let depth = state.frames.count
@@ -1454,9 +1417,9 @@ fileprivate final class DisplayLinkPresenter: @unchecked Sendable {
         return true
     }
 
-    /// Presents whatever is queued. `VideoToolboxRenderer.drain()` is a
-    /// lifecycle/test operation, so bypassing v-sync here cannot alter the live
-    /// frame path.
+    /// Presents whatever is queued, oldest first & marked display-immediately.
+    /// `VideoToolboxRenderer.drain()` is a lifecycle/test operation, so
+    /// bypassing the pacer here cannot alter the live frame path.
     func drain() {
         presentationQueue.sync {
             while presentNextFrame() {}
@@ -1469,6 +1432,7 @@ fileprivate final class DisplayLinkPresenter: @unchecked Sendable {
         guard pendingFrameCount.load(ordering: .relaxed) > 0 else { return }
         let now = Int64(monotonicNanoseconds())
         guard let refresh = currentRefresh(at: now) else {
+            // No refresh to book, so the newest frame replaces the picture now.
             pacer = RefreshPacer()
             _ = presentNextFrame(newestBefore: .max)
             return
@@ -1498,8 +1462,21 @@ fileprivate final class DisplayLinkPresenter: @unchecked Sendable {
         presentPacedFrame(refresh)
     }
 
+    /// Hands over the newest frame, stamped for the refresh the pacer just
+    /// booked: every `.show` & every ended hold sets `filledOpening` first.
     private func presentPacedFrame(_ refresh: RefreshPacer.Refresh) {
-        presentNextFrame(newestBefore: pacer.filledOpening.map(refresh.closing(after:)) ?? .max)
+        guard let opening = pacer.filledOpening else {
+            presentNextFrame(newestBefore: .max)
+            return
+        }
+        // The middle of the refresh after the one this frame was booked in:
+        // macOS shows a sample on the first refresh at or after its time, & a
+        // time on a refresh itself could fall either side.
+        var time = opening + refresh.period * 3 / 2
+        // Two samples for one refresh: the later one replaces the earlier.
+        if time <= lastDisplayTime { time = lastDisplayTime + 1000 }
+        lastDisplayTime = time
+        presentNextFrame(newestBefore: refresh.closing(after: opening), displayTime: time)
     }
 
     /// Nil when the link hasn't reported a refresh in the last second.
@@ -1553,11 +1530,15 @@ fileprivate final class DisplayLinkPresenter: @unchecked Sendable {
         }
     }
 
-    /// Shows the oldest queued frame, or with a `closing` time the newest one,
-    /// dropping the rest. `closing` is when the refresh it's meant for stops
-    /// taking frames.
+    /// Hands over the oldest queued frame, or with a `closing` time the newest
+    /// one, dropping the rest. `closing` is when the refresh it's booked for
+    /// stops taking frames.
+    ///
+    /// With a `displayTime` the sample waits in the layer for the first
+    /// refresh at or after that moment. Without one it's marked
+    /// display-immediately & replaces the picture as soon as the layer has it.
     @discardableResult
-    private func presentNextFrame(newestBefore closing: Int64? = nil) -> Bool {
+    private func presentNextFrame(newestBefore closing: Int64? = nil, displayTime: Int64? = nil) -> Bool {
         guard acceptsFrames.load(ordering: .acquiring) else {
             queueState.withLock {
                 $0.frames.removeAll()
@@ -1576,28 +1557,16 @@ fileprivate final class DisplayLinkPresenter: @unchecked Sendable {
         let (frame, discarded) = admitted
         counters.countDropped(discarded)
 
-        var sample: CMSampleBuffer?
-        if !showsExact.load(ordering: .acquiring) {
-            guard let ready = readySample(for: frame) else { return true }
-            sample = ready
-        }
-        // The sample is marked DisplayImmediately, so AVFoundation replaces its
-        // queued image without becoming a second pacing stage.
-        let interval = signposter.beginInterval("enqueue")
+        guard let sample = readySample(for: frame, displayTime: displayTime) else { return true }
+        let interval = signposter.beginInterval(
+            "enqueue", id: OSSignpostID(frame: frame.timing.frameNumber))
         if frame.profilingSubmittedHostTime > 0, let closing {
             counters.recordCVPresentation(
                 waitNanoseconds: machDeltaNanoseconds(
                     later: mach_absolute_time(), earlier: frame.profilingSubmittedHostTime),
                 lateNanoseconds: UInt64(max(0, Int64(monotonicNanoseconds()) - closing)))
         }
-        if let sample {
-            ServalVideoRendererEnqueue(renderer, sample)
-        } else if !exact.present(frame.imageBuffer) {
-            signposter.endInterval("enqueue", interval)
-            ServalLog.failure(.videoSampleFailed, "decoded frame has no surface to show")
-            counters.countDropped()
-            return true
-        }
+        ServalVideoRendererEnqueue(renderer, sample)
         signposter.endInterval("enqueue", interval)
         if !firstFrameReported.exchange(true, ordering: .acquiringAndReleasing) {
             firstFramePresented()
@@ -1605,19 +1574,20 @@ fileprivate final class DisplayLinkPresenter: @unchecked Sendable {
         // Age of the frame at the real layer handoff, measured against the
         // core clock that produced receiveTimeUs. DispatchTime has a different
         // epoch and cannot be compared with it.
-        counters.record(clientMicroseconds: LiGetMicroseconds() &- frame.receiveTimeUs,
-                        receptionMilliseconds: frame.receptionMilliseconds,
-                        hostMilliseconds: frame.hostProcessingMilliseconds)
+        counters.record(clientMicroseconds: LiGetMicroseconds() &- frame.timing.receiveTimeUs,
+                        receptionMilliseconds: frame.timing.receptionMilliseconds,
+                        hostMilliseconds: frame.timing.hostProcessingMilliseconds)
         counters.countDecoded()
         return true
     }
 
     /// The frame as a display sample, or nil when it can't be shown. A failed
     /// renderer is flushed and asks for an IDR.
-    private func readySample(for frame: PendingFrame) -> CMSampleBuffer? {
+    private func readySample(for frame: PendingFrame, displayTime: Int64?) -> CMSampleBuffer? {
         guard let sample = MoonlightDisplaySample.make(
             imageBuffer: frame.imageBuffer,
-            formatDescription: frame.formatDescription) else {
+            formatDescription: frame.formatDescription,
+            displayTime: displayTime) else {
             ServalLog.failure(.videoSampleFailed, "could not create paced display sample")
             counters.countDropped()
             return nil
@@ -1693,113 +1663,6 @@ fileprivate final class DisplayLinkPresenter: @unchecked Sendable {
     }
 }
 
-/// Samples decoded HDR luma without putting a pixel-buffer lock on
-/// VideoToolbox's output callback. The callback only retains a buffer and
-/// schedules work when the 30 Hz gate and the one-outstanding-read gate both
-/// open. If the background queue falls behind, newer samples are counted and
-/// declined rather than allowed to form a queue behind the renderer.
-fileprivate final class DecodedLumaProbe: @unchecked Sendable {
-    private static let minimumIntervalNanoseconds: UInt64 = 33_333_333
-    private static let columns = 12
-    private static let rows = 8
-
-    private let tape: ColorTape
-    private let enabled = Atomic<Bool>(false)
-    private let pending = Atomic<Bool>(false)
-    private let lastQueued = Atomic<UInt64>(0)
-    private let session = Atomic<UInt64>(0)
-    private let queue = DispatchQueue(label: "com.rootbloader.serval.luma-probe", qos: .utility)
-
-    init(tape: ColorTape) {
-        self.tape = tape
-    }
-
-    func setEnabled(_ on: Bool) {
-        enabled.store(on, ordering: .relaxed)
-        if !on { lastQueued.store(0, ordering: .relaxed) }
-    }
-
-    /// Invalidates a read that the previous stream left on the queue. It may
-    /// finish its pixel-buffer lock, but it cannot write into the new stream's
-    /// tape after the session number moves.
-    func beginSession() {
-        enabled.store(false, ordering: .relaxed)
-        session.wrappingAdd(1, ordering: .sequentiallyConsistent)
-        lastQueued.store(0, ordering: .relaxed)
-    }
-
-    func endSession() {
-        enabled.store(false, ordering: .relaxed)
-        session.wrappingAdd(1, ordering: .sequentiallyConsistent)
-        lastQueued.store(0, ordering: .relaxed)
-    }
-
-    func observe(imageBuffer: CVPixelBuffer, isHDR: Bool, atNanoseconds now: UInt64) {
-        guard isHDR, enabled.load(ordering: .relaxed) else { return }
-
-        var last = lastQueued.load(ordering: .relaxed)
-        while now &- last >= Self.minimumIntervalNanoseconds {
-            let (exchanged, current) = lastQueued.compareExchange(
-                expected: last, desired: now, ordering: .relaxed)
-            if exchanged { break }
-            last = current
-        }
-        guard lastQueued.load(ordering: .relaxed) == now else { return }
-        guard !pending.exchange(true, ordering: .acquiringAndReleasing) else {
-            tape.countLumaSampleSkipped()
-            return
-        }
-
-        let frame = SendablePixelBuffer(imageBuffer)
-        let frameSession = session.load(ordering: .relaxed)
-        queue.async { [self, frame] in
-            defer { pending.store(false, ordering: .releasing) }
-            guard let values = Self.readGrid(from: frame.value) else { return }
-            guard session.load(ordering: .relaxed) == frameSession else { return }
-            tape.recordLuma(values, atNanoseconds: now)
-        }
-    }
-
-    /// Reads normalized video-range code values from the luma plane. It does
-    /// not attempt PQ-to-nits conversion: the question is whether the decoded
-    /// numbers themselves pulse between frames, and code values answer that
-    /// without introducing display or mastering assumptions.
-    private static func readGrid(from buffer: CVPixelBuffer) -> [Double]? {
-        let format = CVPixelBufferGetPixelFormatType(buffer)
-        guard format == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-                || format == kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange,
-              CVPixelBufferGetPlaneCount(buffer) > 0,
-              CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return nil }
-        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-
-        let width = CVPixelBufferGetWidthOfPlane(buffer, 0)
-        let height = CVPixelBufferGetHeightOfPlane(buffer, 0)
-        let bytesPerRow = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
-        guard width > 0, height > 0,
-              let base = CVPixelBufferGetBaseAddressOfPlane(buffer, 0) else { return nil }
-
-        var values: [Double] = []
-        values.reserveCapacity(columns * rows)
-        for row in 0..<rows {
-            let y = min(height - 1, (row * 2 + 1) * height / (rows * 2))
-            let pixels = base.advanced(by: y * bytesPerRow).assumingMemoryBound(to: UInt16.self)
-            for column in 0..<columns {
-                let x = min(width - 1, (column * 2 + 1) * width / (columns * 2))
-                let code = Double(pixels[x] >> 6)
-                values.append(min(1, max(0, (code - 64) / (940 - 64))))
-            }
-        }
-        return values
-    }
-}
-
-/// CoreVideo's CF type is immutable while retained here, but is not declared
-/// `Sendable`, so the explicit box carries it onto the bounded probe queue.
-fileprivate struct SendablePixelBuffer: @unchecked Sendable {
-    let value: CVPixelBuffer
-    init(_ value: CVPixelBuffer) { self.value = value }
-}
-
 /// What one decode call reports back from the output callback.
 /// Everything the asynchronous output callback needs to finish one frame,
 /// carried through VideoToolbox's `sourceFrameRefCon` because with
@@ -1814,19 +1677,13 @@ fileprivate struct SendablePixelBuffer: @unchecked Sendable {
 fileprivate final class FrameContext: @unchecked Sendable {
     let colorimetry: Colorimetry
     let hdrBlobs: HDRMetadata.Blobs?
-    let receiveTimeUs: UInt64
-    let receptionMilliseconds: Double
-    let hostProcessingMilliseconds: Double
+    let timing: VideoFrameTiming
     let completed = Atomic<Bool>(false)
 
-    init(colorimetry: Colorimetry, hdrBlobs: HDRMetadata.Blobs?,
-         receiveTimeUs: UInt64, receptionMilliseconds: Double,
-         hostProcessingMilliseconds: Double) {
+    init(colorimetry: Colorimetry, hdrBlobs: HDRMetadata.Blobs?, timing: VideoFrameTiming) {
         self.colorimetry = colorimetry
         self.hdrBlobs = hdrBlobs
-        self.receiveTimeUs = receiveTimeUs
-        self.receptionMilliseconds = receptionMilliseconds
-        self.hostProcessingMilliseconds = hostProcessingMilliseconds
+        self.timing = timing
     }
 }
 
@@ -1859,6 +1716,14 @@ private func videoToolboxOutput(_ renderer: UnsafeMutableRawPointer?,
                                    context: context)
     target.finish(presented: presented)
     Unmanaged<FrameContext>.fromOpaque(frame).release()
+}
+
+private extension OSSignpostID {
+    /// The frame number as a signpost ID. Zero is the null ID, which records
+    /// nothing, so a frame numbered zero shares the first frame's.
+    init(frame number: Int) {
+        self.init(UInt64(max(1, number)))
+    }
 }
 
 /// Uptime in nanoseconds, which is what a duration between two points wants:
