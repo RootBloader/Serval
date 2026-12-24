@@ -10,6 +10,7 @@ What changes in each version of Serval, newest first.
 - Long fullscreen streams stay smooth on a fanless Mac. The host list kept drawing behind the video. After three minutes at 240 Hz, an M2 got hot enough to miss up to 86% of refreshes. With the list hidden, it was still cool after ten.
 - A stereo microphone chosen in Serval no longer loses its second channel when the Mac's default input is mono.
 - SDR streams always decode with the sRGB curve Windows draws with. With Caracal Color off, mid-grey showed about 12% too dark.
+- The statistics overlay costs the stream fewer frames. It redrew eight times a second, & about 3% of a 240 Hz display's refreshes repeated a picture. Now it redraws once a second, for 0.4%. Client shows that second's average & still turns orange when one frame took over 16 ms.
 - Caracal Color no longer sends the Mac display's colour profile to Windows. It made colour-managed apps shift their colours: on a P3 display, pure red in Edge arrived as EA3323.
 - With Caracal Color on, HDR streams show at the brightness Windows drew them. macOS applied its video tone curve, which on one display made a 100-nit grey 24% too bright and dimmed a 1000-nit highlight by 28%.
 - With Caracal Color on, Serval tells the host how bright this display can get at its current brightness setting. Apps that follow the display's peak, such as Edge, fit their highlights under it. A game with a fixed peak of its own can still go over, and that part is cut off.

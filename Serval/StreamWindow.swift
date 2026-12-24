@@ -236,8 +236,8 @@ struct StreamWindow: View {
             if controller.phase.isStreaming {
                 if preferences.showStatistics {
                     // The wrapper, not StatisticsOverlay directly, so the
-                    // statistics read happens inside its body and the 8 Hz
-                    // refresh invalidates the overlay alone. Read here, every
+                    // statistics read happens inside its body and each
+                    // sample invalidates the overlay alone. Read here, every
                     // tick would re-run this whole body, including the
                     // WindowConfigurator that talks to the window server.
                     StatisticsHUD(controller: controller)
@@ -1708,18 +1708,17 @@ private struct WindowConfigurator: NSViewRepresentable {
     }
 }
 
-/// Owns the overlay's observation scope and its refresh cadence: reads
-/// `controller.statistics` in its own body, so the 8 Hz updates re-render
-/// only these tiles, and starts the fast refresh for exactly as long as the
-/// overlay is on screen. A hidden HUD costs no timer.
+/// Owns the overlay's observation scope: reads `controller.statistics` in its
+/// own body, so each sample re-renders only these tiles. One sample a second is
+/// enough, because it counts every drop in that second and its worst client
+/// time sets the warning. Each redraw costs the stream a frame: at 8 a second,
+/// 3% of a 240 Hz display's refreshes repeated a picture.
 private struct StatisticsHUD: View {
     let controller: StreamController
 
     var body: some View {
         StatisticsOverlay(statistics: controller.statistics,
                           profiling: StreamPreferences.shared.advancedProfiling)
-            .onAppear { controller.beginOverlayRefresh() }
-            .onDisappear { controller.endOverlayRefresh() }
     }
 }
 

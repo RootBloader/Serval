@@ -125,19 +125,8 @@ public final class VideoToolboxRenderer: VideoRenderer {
     /// Starts a new measurement window. Call once per statistics sample so the
     /// means and the maxima describe that interval rather than the session,
     /// and only from the 1 Hz sampler: a faster reader that reset the window
-    /// would leave the recorder measuring fragments. A faster reader wants
-    /// ``instant`` instead, which never touches the window.
+    /// would leave the recorder measuring fragments.
     public func beginStatisticsWindow() { counters.beginWindow() }
-
-    /// The between-samples read for an overlay refreshing faster than the
-    /// measurement window: pipeline depth now, the last frame's age now, the
-    /// cumulative frame counts, whose deltas between two reads are a short
-    /// rolling fps, and the open window's maxima and drop count as they
-    /// stand. Relaxed loads only; nothing here writes window state, so
-    /// polling this at 4 to 8 Hz changes nothing the 1 Hz sample reports.
-    public var instant: VideoInstant {
-        counters.instant(inFlightFrames: inFlightFrames)
-    }
 
     /// Whether the frames arriving right now resolve to HDR (Rec. 2020 PQ).
     /// The request (``StreamSettings/requestsHDR``) says what was asked for;

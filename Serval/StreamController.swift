@@ -662,7 +662,6 @@ final class StreamController {
 
     private var eventTask: Task<Void, Never>?
     private var statisticsTask: Task<Void, Never>?
-    private var overlayTask: Task<Void, Never>?
     /// Watches the display's EDR headroom and the layer's own dynamic range at
     /// 60 Hz, which the 1 Hz sample cannot resolve. Advanced Profiling only.
     private let displayColorProbe = DisplayColorProbe()
@@ -2636,49 +2635,6 @@ final class StreamController {
         }
     }
 
-    /// Refreshes the overlay's fast-moving numbers at 8 Hz while the overlay
-    /// is on screen, from the renderer's instant read path, which never
-    /// touches the 1 Hz measurement window: the recorder's numbers stay
-    /// comparable from one session to the next. 8 Hz because the
-    /// worst-in-flight and worst-client maxima are spike indicators: a
-    /// backlog that lives for 120 ms shows on the next read here, where the
-    /// 1 Hz sample catches it one time in eight. Runs only while the overlay
-    /// is visible; with the HUD off this task does not exist.
-    func beginOverlayRefresh() {
-        guard overlayTask == nil else { return }
-        overlayTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(125))
-                guard !Task.isCancelled, let self, phase.isStreaming else { return }
-                refreshOverlayStatistics()
-            }
-        }
-    }
-
-    /// Stops the fast refresh when the overlay leaves the screen. The 1 Hz
-    /// sampler keeps running for the recorder; only the visual refresh stops.
-    func endOverlayRefresh() {
-        overlayTask?.cancel()
-        overlayTask = nil
-    }
-
-    /// The between-samples update. Instantaneous values are replaced; the
-    /// windowed maxima and the drop count are only ever raised, and the next
-    /// 1 Hz sample resets them when its window closes. A spike therefore
-    /// shows within 125 ms and stays up for one to two seconds, instead of
-    /// flashing for whatever fraction of its window remained.
-    private func refreshOverlayStatistics() {
-        let instant = video.instant
-        var fast = statistics
-        fast.queueDepth = max(StreamSession.pendingVideoFrames(), instant.inFlightFrames)
-        fast.clientMilliseconds = Double(instant.lastFrameAge.components.attoseconds) / 1e15
-        fast.worstQueueDepth = max(fast.worstQueueDepth, instant.worstInFlightFrames)
-        fast.worstClientMilliseconds = max(fast.worstClientMilliseconds,
-                                           instant.worstClientMilliseconds)
-        fast.droppedFrames = max(fast.droppedFrames, instant.framesDroppedInWindow)
-        statistics = fast
-    }
-
     /// Writes what this session measured, once, at the end, to both files, and
     /// returns the line so the durable attempt record can carry it.
     ///
@@ -2967,8 +2923,6 @@ final class StreamController {
         isInterrupted = false
         statisticsTask?.cancel()
         statisticsTask = nil
-        overlayTask?.cancel()
-        overlayTask = nil
         displayColorProbe.stop()
         captureTask?.cancel()
         captureTask = nil
