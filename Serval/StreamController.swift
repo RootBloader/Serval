@@ -36,8 +36,8 @@ struct StreamStatistics: Equatable {
     var decodeMilliseconds = 0.0
     /// Depth of the renderer's busiest stage at the sampling instant. Recorded
     /// only: it is taped as `q` and reaches the session summary, and no warning
-    /// or overlay tile reads it. Depth short of the in-flight ceiling is the
-    /// asynchronous decoder pipelining normally, not latency anyone feels, so a
+    /// or overlay tile reads it. A depth of one or two is the asynchronous
+    /// decoder pipelining normally, not latency anyone feels, so a
     /// reader who treats it as a fault signal will be wrong — see
     /// ``evaluatePerformanceWarning()``, which used to.
     var queueDepth = 0
@@ -1793,16 +1793,11 @@ final class StreamController {
     /// delivers input late, so a table that checked the mouse first would tell
     /// the user to change a setting that was never the cause.
     ///
-    /// There is deliberately no renderer-depth trigger. `maxInFlightFrames` is
-    /// the depth at which `submit` *refuses* a frame, not a health line, and
-    /// the depth is recorded on the grow side, so a reading of 2 against the
-    /// ceiling of 3 means only that a second frame was handed to VideoToolbox
-    /// while the first was still decoding. That is the standing depth the
-    /// asynchronous decoder is built to hold; the ceiling itself is 3 rather
-    /// than 2 precisely so that depth stays available. A trigger at
-    /// `maxInFlightFrames - 1` fired five times across 305 sampled seconds of a
-    /// session that shed no frames at all, each time for two consecutive
-    /// seconds that touched depth 2 while panning. Depth is still taped as `q`
+    /// There is deliberately no renderer-depth trigger. The asynchronous
+    /// decoder normally holds one or two frames, and more than that arrive
+    /// together after any pause. A trigger at a depth of 2 fired five times
+    /// across 305 sampled seconds of a session that shed no frames at all, each
+    /// time for two consecutive seconds of panning. Depth is still taped as `q`
     /// and `qW` for reading after the fact, which is the right home for it: it
     /// is a number about the pipeline, not a fault a user can act on.
     ///

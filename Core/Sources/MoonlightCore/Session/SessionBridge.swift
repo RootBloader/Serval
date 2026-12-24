@@ -588,8 +588,8 @@ enum SessionCallbacks {
         // only when the mouse stopped. Direct submit is safe because the
         // renderer decodes asynchronously: `submit` builds the sample and hands
         // it to VideoToolbox without waiting, so the receive thread is never
-        // blocked on a decode, and a pipeline that stops draining is refused at
-        // four frames in flight with an IDR request rather than absorbed.
+        // blocked on a decode, and `DecodeBacklog` turns a pipeline that stops
+        // draining into an IDR request rather than absorbing it.
         // LiGetPendingVideoFrames reads zero under direct submit; the
         // renderer's own in-flight gauge replaces it on the stats overlay.
         //
@@ -610,7 +610,7 @@ enum SessionCallbacks {
         // DR_NEED_IDR, which the core turns into a full IDR request and a
         // flush of pending invalidations no matter what these flags say
         // (VideoDepacketizer.c:288-291, LiRequestIdrFrame). The renderer's
-        // DR_NEED_IDR paths, the in-flight ceiling refusal and the
+        // DR_NEED_IDR paths, the `DecodeBacklog` refusal and the
         // decode-fail path, keep that meaning; converting them to
         // reported-range invalidation would need a promise about which
         // frames the decoder still references that VideoToolbox's
