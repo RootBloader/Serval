@@ -494,14 +494,6 @@ private func timing(frame: Int, presentationUs: UInt64) -> VideoFrameTiming {
         // and the pipeline was at least one deep while each frame decoded.
         #expect(statistics.framesDroppedInWindow == 1)
         #expect(statistics.worstInFlightFrames >= 1)
-
-        // The instant read reports the same counters, drained back to empty,
-        // without opening a new window.
-        let instant = renderer.instant
-        #expect(instant.framesSubmitted == 4)
-        #expect(instant.framesDecoded == 3)
-        #expect(instant.inFlightFrames == 0)
-        #expect(renderer.statistics.worstInFlightFrames >= 1)
         renderer.cleanup()
     }
 
@@ -666,8 +658,8 @@ private func timing(frame: Int, presentationUs: UInt64) -> VideoFrameTiming {
 
 /// The counters straight, without a decoder in the way, because the windowed
 /// semantics are a contract the overlay and the session recorder both build
-/// on: maxima and the drop delta belong to one window, cumulative counts to
-/// the session, and the instant read to neither.
+/// on: maxima and the drop delta belong to one window, and cumulative counts
+/// to the session.
 @Suite struct ColorTapeTests {
     @Test func countsFramesBySideAndResetsEachWindow() {
         let tape = ColorTape()
@@ -838,51 +830,6 @@ private func timing(frame: Int, presentationUs: UInt64) -> VideoFrameTiming {
         statistics = counters.snapshot()
         #expect(statistics.framesDropped == 3)
         #expect(statistics.framesDroppedInWindow == 1)
-    }
-
-    @Test func theInstantReadReportsNowAndLeavesTheWindowAlone() {
-        let counters = VideoCounters()
-        counters.countSubmitted()
-        counters.countDecoded()
-        counters.countDropped()
-        counters.record(clientMicroseconds: 4_000, receptionMilliseconds: 1, hostMilliseconds: 5)
-
-        let instant = counters.instant(inFlightFrames: 2)
-        #expect(instant.inFlightFrames == 2)
-        #expect(instant.framesSubmitted == 1)
-        #expect(instant.framesDecoded == 1)
-        #expect(instant.lastFrameAge == .microseconds(4_000))
-
-        // Reading it changed nothing the window reports.
-        let statistics = counters.snapshot()
-        #expect(statistics.worstClientMilliseconds == 4)
-        #expect(statistics.worstHostMilliseconds == 5)
-        #expect(statistics.framesDroppedInWindow == 1)
-    }
-
-    @Test func theInstantReadCarriesTheOpenWindowsSpikes() {
-        let counters = VideoCounters()
-        counters.recordInFlight(3)
-        counters.record(clientMicroseconds: 9_000, receptionMilliseconds: 1, hostMilliseconds: 4)
-        counters.countDropped()
-
-        // The spikes are readable mid-window, which is what lets an 8 Hz
-        // overlay show a backlog while it is happening rather than up to a
-        // second later when the 1 Hz sample closes the window.
-        var instant = counters.instant(inFlightFrames: 0)
-        #expect(instant.worstInFlightFrames == 3)
-        #expect(instant.worstClientMilliseconds == 9)
-        #expect(instant.framesDroppedInWindow == 1)
-
-        // A new window clears them from the instant read too; the cumulative
-        // counts stay the session's.
-        counters.countSubmitted()
-        counters.beginWindow()
-        instant = counters.instant(inFlightFrames: 0)
-        #expect(instant.worstInFlightFrames == 0)
-        #expect(instant.worstClientMilliseconds == 0)
-        #expect(instant.framesDroppedInWindow == 0)
-        #expect(instant.framesSubmitted == 1)
     }
 
     @Test func cvTimingReportsTheOpenProfilingWindowAndResets() {
