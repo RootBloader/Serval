@@ -277,9 +277,7 @@ public final class VideoToolboxRenderer: VideoRenderer {
     // asynchronously and these atomics are how the callback reports back.
 
     /// Frames handed to VideoToolbox whose output callback has not finished.
-    /// The seatbelt: past ``Self/maxInFlightFrames`` new frames are refused
-    /// with a request for an IDR, so a stall converts to one visible refresh
-    /// instead of a growing queue of stale frames the player feels as lag.
+    /// ``DecodeBacklog`` decides when there are too many to add another.
     private let inFlight = Atomic<Int>(0)
     /// Set by the decode callback or presenter when a frame failure broke the
     /// usable output chain. The next `submit` returns false once, which the
@@ -289,19 +287,6 @@ public final class VideoToolboxRenderer: VideoRenderer {
     /// invalidates under the state lock, because the callback must not take
     /// that lock itself.
     private let invalidatePending = Atomic<Bool>(false)
-
-    /// Three frames caps the worst-case standing backlog at 12.5 ms at 240 fps,
-    /// against 16.7 ms at four. That backlog is felt as aim lag that "catches
-    /// up" when the mouse stops (queue 9-11 at the 95th percentile while
-    /// panning, tail past 40 ms). Two would cap it tighter still, at 8.3 ms,
-    /// but was rejected: the async decoder needs standing depth to keep
-    /// hardware decode saturated, and a ceiling of two risks starving that
-    /// pipeline, trading a shorter backlog for lost throughput and more IDR
-    /// hitches. Three is the smaller of the two safe steps down from four.
-    ///
-    /// Public because the overlay shows the window's worst depth against this
-    /// ceiling; a bare depth number says nothing about how close a refusal is.
-    public static let maxInFlightFrames = 3
 
     /// The deepest renderer stage right now. Decode and presentation are
     /// bounded independently, so the larger of them is the stage currently
@@ -327,6 +312,7 @@ public final class VideoToolboxRenderer: VideoRenderer {
         var codec: VideoCodec?
         var parameterSets = ParameterSets()
         var formatDescription: CMVideoFormatDescription?
+        var backlog = DecodeBacklog()
         var session: VTDecompressionSession?
         /// One frame's worth of time at the negotiated refresh rate, carried on
         /// the compressed sample handed into VideoToolbox. Output presentation
@@ -398,6 +384,7 @@ public final class VideoToolboxRenderer: VideoRenderer {
             state.codec = codec
             state.parameterSets = ParameterSets()
             state.formatDescription = nil
+            state.backlog = DecodeBacklog()
             // A refresh rate of zero means the host never said; leaving the
             // duration invalid tells the display layer to hold each frame until
             // the next one is due rather than to invent a length for it.
@@ -562,22 +549,19 @@ public final class VideoToolboxRenderer: VideoRenderer {
             counters.countDropped()
             return false
         }
-        // The seatbelt: refuse to deepen a pipeline that is not draining.
-        // False becomes DR_NEED_IDR at the bridge, which both flushes the
-        // stall downstream and repairs the reference chain broken by the
-        // refusal.
-        if inFlight.load(ordering: .relaxed) >= Self.maxInFlightFrames {
-            counters.countDropped()
-            return false
-        }
 
         // Accepted means handed to VideoToolbox. A decoded frame is counted
         // when the presenter actually enqueues it; a decode failure is counted
         // by the output callback. A synchronous refusal (nothing decodable, no
         // session, VideoToolbox said no) never reaches either, so it is counted
         // here.
+        //
+        // Refusing a frame because the decoder has fallen behind also returns
+        // false. It catches up while the host sends a new picture.
         let accepted = state.withLock { state in
-            decode(units: units, timing: timing, state: &state)
+            guard !state.backlog.refusesFrame(depth: inFlight.load(ordering: .relaxed),
+                                              at: monotonicNanoseconds()) else { return false }
+            return decode(units: units, timing: timing, state: &state)
         }
         if !accepted {
             counters.countDropped()
