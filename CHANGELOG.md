@@ -4,6 +4,8 @@ What changes in each version of Serval, newest first.
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-24
+
 - A 240 fps stream shows more of its frames. Serval marked every frame show-immediately, & one handed over as macOS picked a frame for the next refresh was replaced before it was shown: a gameplay clip showed 170 to 234 of its 240 frames a second while Serval counted 240. Each frame now carries the time of the refresh it's for, & the same clip shows 239.3 to 239.9. On a bare video layer a frame also reached the display one refresh sooner, 4.2 ms at 240 Hz.
 - A stream uses less graphics power. Every stream now goes through one macOS video layer: two extra layers for HDR are gone, & so is a hidden blur that kept the graphics chip at its top clock. On a fanless Apple silicon laptop playing a 3440 by 1440 gameplay clip at 240 fps, graphics power was 3.87 W before, 0.54 W with only the blur removed, & 0.01 W now.
 - Caracal Color changes two Windows settings, only for an HDR stream, & nothing about how the Mac draws the picture. The Windows SDR brightness is set when the stream starts: 203 nits on an external display, & a built-in display's own white at that moment, from 203 to 480 nits. Windows is also told the panel's own peak where the display states one (993 nits from one monitor's own report, 465 in its 400-nit mode), & the display's HDR headroom times 203 otherwise. With it on, HDR brightness follows macOS's video tone curve again, as it does with it off.
