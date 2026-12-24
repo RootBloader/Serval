@@ -4,6 +4,8 @@ What changes in each version of Serval, newest first.
 
 ## [Unreleased]
 
+## [1.10.11] - 2026-12-24
+
 - Serval copes better with frames that arrive together after a short pause. It used to drop the fourth one & ask the host for a whole new picture, 14 times in 1.7 minutes of 240 fps test streams. With this change it didn't once.
 
 ## [1.10.10] - 2026-12-24
