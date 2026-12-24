@@ -4,6 +4,8 @@ What changes in each version of Serval, newest first.
 
 ## [Unreleased]
 
+## [1.10.10] - 2026-12-24
+
 - A controller no longer stops responding after the input queue fills. Its sticks and triggers could stay stuck until the next button press.
 - Caracal Chat sends a voice packet about every 20 ms. It used to send five at once every 100 ms.
 - The microphone no longer cuts out about 0.2 seconds after some streams start. It was restarting itself.
