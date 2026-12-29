@@ -77,6 +77,15 @@ enum StreamFullscreenMode {
     private static let presentationOptions: NSApplication.PresentationOptions =
         [.hideDock, .hideMenuBar]
 
+    /// Set for an instant by ``requestDockHideAgain()``. Both surfaces stay
+    /// hidden under it unless the pointer is at their edge of the display.
+    private static let interimPresentationOptions: NSApplication.PresentationOptions =
+        [.autoHideDock, .autoHideMenuBar]
+
+    /// Runs while presentation options are what hides the Dock: a fullscreen
+    /// stream, Serval in front, one display.
+    private static let dockHideWatch = DockHideWatch()
+
     /// One level above the menu bar (24) and the Dock (20), so a borderless
     /// window covering a display hides both on that display and leaves every
     /// other display's menu bar drawn and clickable.
@@ -570,6 +579,11 @@ enum StreamFullscreenMode {
             NSApp.presentationOptions = options
         }
         if window.level.rawValue > level.rawValue { window.level = level }
+        if isActive, !covers {
+            dockHideWatch.start { requestDockHideAgain() }
+        } else {
+            dockHideWatch.stop()
+        }
 
         let ordering: Ordering = isActive ? .front : .behind
         if state.ordering != ordering {
@@ -593,6 +607,26 @@ enum StreamFullscreenMode {
         }
         savedStates[id] = state
         syncCompanionWindowLevel()
+    }
+
+    /// Hides a Dock that stayed on screen through the first request, which
+    /// happens when the stream is chosen in Mission Control.
+    ///
+    /// macOS already holds the right options at that point, and setting the
+    /// same value again leaves the Dock where it is. Changing the value and
+    /// changing it back hides it about 50 ms later, measured on macOS 27. The
+    /// interim value has to change the menu bar's mode too: `.hideDock` alone,
+    /// or the same modes with `.disableAppleMenu` added, left the Dock drawn.
+    ///
+    /// One display only. With two, the same change made the Dock process bring
+    /// the other display's app to the front.
+    private static func requestDockHideAgain() {
+        guard NSApp.isActive, NSScreen.screens.count == 1,
+              NSApp.presentationOptions == presentationOptions else { return }
+        ServalLog.event(.fullscreenState,
+                        "Dock still on screen in fullscreen: asking it to hide again")
+        NSApp.presentationOptions = interimPresentationOptions
+        NSApp.presentationOptions = presentationOptions
     }
 
     /// Guards the one re-entrant path: `apply` moves the window, and moving the
@@ -772,6 +806,7 @@ enum StreamFullscreenMode {
         // observer checks for, and they are what would put a windowed frame
         // straight back to a display's size.
         endFullscreenObservation(id)
+        dockHideWatch.stop()
         // An entrance still growing the window stops where it is and the rest
         // of this puts it back. The dim goes now, while the window is still
         // above it.

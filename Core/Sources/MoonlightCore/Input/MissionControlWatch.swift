@@ -141,10 +141,12 @@ final class MissionControlWatch: ExposeWatching, @unchecked Sendable {
                                                        kCGNullWindowID) as? [[String: Any]] else {
             return false
         }
-        return windows.contains { window in
-            window[kCGWindowOwnerName as String] as? String == shieldOwner
-                && window[kCGWindowLayer as String] as? Int == shieldLayer
-        }
+        return windows.contains(where: isShield)
+    }
+
+    static func isShield(_ window: [String: Any]) -> Bool {
+        window[kCGWindowOwnerName as String] as? String == shieldOwner
+            && window[kCGWindowLayer as String] as? Int == shieldLayer
     }
 }
 

@@ -455,7 +455,7 @@ launchd rejected an ad-hoc signed helper; rebuild with the team identity
 
 | Code | Condition | Emitted by | Scope |
 |---|---|---|---|
-| `WIN-001` | Fullscreen entered (`entrance=` gives the opening dim and fill in ms) and exited, an entrance cancelled, frame re-pinned after a display change, windowed frame moved or rejected; ordering and Mission Control lines with profiling | `StreamFullscreenMode`, `StreamInputController.exposeDidChange` | session |
+| `WIN-001` | Fullscreen entered (`entrance=` gives the opening dim and fill in ms) and exited, an entrance cancelled, frame re-pinned after a display change, windowed frame moved or rejected, a Dock that stayed on screen asked to hide again; ordering and Mission Control lines with profiling | `StreamFullscreenMode`, `StreamInputController.exposeDidChange` | session |
 | `WIN-002` | The stream window takes the stream's shape ("taking its shape", "taking a new shape" after a display change, or "kept the picture's shape after a display change") | `WindowConfigurator.configureWindow` | session |
 | `PREF-001` | Key bindings could not be saved | `InputPreferences` | app |
 | `CTL-001` | A `serval://` command and its tagged reply | `ControlURL.handle`, `.reply` | app |

@@ -4,6 +4,8 @@ What changes in each version of Serval, newest first.
 
 ## [Unreleased]
 
+- The Dock hides again when a fullscreen stream is chosen in Mission Control. With one display, macOS could leave it drawn over the picture while reporting it hidden. Serval now checks whether the Dock is really gone, & asks again if it isn't.
+
 ## [1.11.0] - 2026-12-24
 
 - A 240 fps stream shows more of its frames. Serval marked every frame show-immediately, & one handed over as macOS picked a frame for the next refresh was replaced before it was shown: a gameplay clip showed 170 to 234 of its 240 frames a second while Serval counted 240. Each frame now carries the time of the refresh it's for, & the same clip shows 239.3 to 239.9. On a bare video layer a frame also reached the display one refresh sooner, 4.2 ms at 240 Hz.
