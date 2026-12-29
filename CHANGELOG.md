@@ -4,6 +4,8 @@ What changes in each version of Serval, newest first.
 
 ## [Unreleased]
 
+## [1.11.1] - 2026-12-28
+
 - The Dock hides again when a fullscreen stream is chosen in Mission Control. With one display, macOS could leave it drawn over the picture while reporting it hidden. Serval now checks whether the Dock is really gone, & asks again if it isn't.
 
 ## [1.11.0] - 2026-12-24
