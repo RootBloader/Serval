@@ -257,13 +257,13 @@ struct ControlsSettings: View {
                 ForEach(conflicts) { conflict in
                     Label(conflict.message, systemImage: "exclamationmark.triangle.fill")
                         .font(.callout)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(.servalWarning)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(11)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(.servalWarning.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
     }
 
@@ -419,7 +419,7 @@ private struct BindingRow: View {
 
                     Text(rejection ?? summary)
                         .font(.callout)
-                        .foregroundStyle(rejection == nil ? Color.secondary : .orange)
+                        .foregroundStyle(rejection == nil ? Color.secondary : .servalWarning)
                         .fixedSize(horizontal: false, vertical: true)
 
                     HStack(spacing: 4) {
@@ -534,9 +534,9 @@ private struct ChordRecorder: NSViewRepresentable {
         override func draw(_ dirtyRect: NSRect) {
             let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1),
                                     xRadius: 5, yRadius: 5)
-            NSColor.systemOrange.withAlphaComponent(0.16).setFill()
+            NSColor(Color.accentColor).withAlphaComponent(0.16).setFill()
             path.fill()
-            NSColor.systemOrange.setStroke()
+            NSColor(Color.accentColor).setStroke()
             path.stroke()
 
             let text = "Press a chord" as NSString

@@ -245,14 +245,14 @@ private struct CaracalConfigView: View {
         if let note = setup.staleNote {
             Section {
                 Label(note, systemImage: "arrow.triangle.2.circlepath")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(.servalWarning)
             }
         }
 
         if let failure = setup.applyFailure {
             Section {
                 Label(failure, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(.servalWarning)
             }
         }
 
@@ -307,16 +307,16 @@ private struct ConfigRowView: View {
                     TagView(text: badge, tint: .secondary)
                 }
                 if key.isReadOnly {
-                    TagView(text: HostConfigCopy.hostOnlyTag, tint: .orange)
+                    TagView(text: HostConfigCopy.hostOnlyTag, tint: .servalWarning)
                 }
                 if key.deprecated {
-                    TagView(text: HostConfigCopy.deprecatedTag, tint: .orange)
+                    TagView(text: HostConfigCopy.deprecatedTag, tint: .servalWarning)
                 }
                 if setup.isEdited(key.name) {
                     TagView(text: "edited", tint: Color.accentColor)
                 }
                 if let note = setup.bucketNotes[key.name] {
-                    TagView(text: note, tint: .green)
+                    TagView(text: note, tint: .servalReady)
                 }
                 Spacer(minLength: 12)
                 control
@@ -332,7 +332,7 @@ private struct ConfigRowView: View {
             if let error = setup.rowErrors[key.name] {
                 Text(error)
                     .font(.callout)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(.servalError)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -462,7 +462,7 @@ private struct ConflictRow: View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Someone else set this to \(conflict.hostValue ?? "its default") while you had \(conflict.pendingValue.editableText.isEmpty ? "its default" : conflict.pendingValue.editableText) staged.")
                 .font(.callout)
-                .foregroundStyle(.orange)
+                .foregroundStyle(.servalWarning)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
                 Button("Keep mine") { setup.keepMine(conflict) }

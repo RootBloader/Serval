@@ -67,7 +67,7 @@ private struct CursorHandoffBeam: View {
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-    /// Serval's orange from AccentColor.colorset. Reading the asset rather than
+    /// Serval's gold from AccentColor.colorset. Reading the asset rather than
     /// copying its RGB values keeps this cue on the same colour as the rest of
     /// the app if the theme changes later.
     private let beamColor = Color.accentColor
@@ -122,7 +122,7 @@ private struct CursorHandoffBeam: View {
                     middleColor: beamColor.opacity(reduceTransparency ? 0.13 : 0.28)))
                 .blur(radius: reduceTransparency ? 1 : 4)
 
-            // The reflected edge itself. It stays orange rather than turning
+            // The reflected edge itself. It stays gold rather than turning
             // into an unrelated white or cyan stripe at its brightest point.
             Rectangle()
                 .fill(inwardGradient(

@@ -1,8 +1,8 @@
 {
   "fill" : {
     "linear-gradient" : [
-      "display-p3:1.00000,0.32352,0.00000,1.00000",
-      "display-p3:0.96783,0.73176,0.00000,1.00000"
+      "srgb:0.20392,0.19608,0.22745,1.00000",
+      "srgb:0.05098,0.05098,0.06275,1.00000"
     ]
   },
   "groups" : [
@@ -12,11 +12,14 @@
           "image-name" : "Serval Outline Simple Thick Transparent.png",
           "name" : "Serval Outline Simple Thick Transparent",
           "position" : {
-            "scale" : 0.84,
+            "scale" : 1.04,
             "translation-in-points" : [
-              -23,
-              12
+              8,
+              158
             ]
+          },
+          "fill" : {
+            "solid" : "srgb:0.91373,0.70588,0.29804,1.00000"
           }
         }
       ],

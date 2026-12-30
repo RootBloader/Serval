@@ -86,7 +86,7 @@ struct PairingSheet: View {
         Group {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 26))
-                .foregroundStyle(.orange)
+                .foregroundStyle(.servalWarning)
             Text("Pairing with \(attempt.hostName) did not finish")
                 .font(.system(size: 16, weight: .semibold))
                 .multilineTextAlignment(.center)
@@ -139,7 +139,7 @@ struct AddHostSheet: View {
                 if let error {
                     Text(error)
                         .font(.system(size: 11))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(.servalWarning)
                         .frame(width: 340, alignment: .leading)
                 } else {
                     Text("Use this for a host on another subnet, or one Bonjour cannot see.")
@@ -293,7 +293,7 @@ private struct JumpstartProgressView: View {
             if let failure = attempt.ejectFailure {
                 Text(failure)
                     .font(.system(size: 11))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(.servalWarning)
                     .multilineTextAlignment(.center)
                     .frame(width: 340)
             } else if attempt.driveEjected, let drive = attempt.driveName {
@@ -318,7 +318,7 @@ private struct JumpstartProgressView: View {
         Group {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 26))
-                .foregroundStyle(.orange)
+                .foregroundStyle(.servalWarning)
             Text("\(attempt.hostName) refused the file")
                 .font(.system(size: 16, weight: .semibold))
                 .multilineTextAlignment(.center)
@@ -335,7 +335,7 @@ private struct JumpstartProgressView: View {
         Group {
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 26))
-                .foregroundStyle(.green)
+                .foregroundStyle(.servalReady)
             Text("Paired with \(attempt.hostName)")
                 .font(.system(size: 16, weight: .semibold))
                 .multilineTextAlignment(.center)

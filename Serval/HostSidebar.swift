@@ -88,7 +88,7 @@ private struct UnreachableRow: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 7) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
+                .foregroundStyle(.servalWarning)
                 .font(.caption)
             VStack(alignment: .leading, spacing: 2) {
                 Text(name)
@@ -106,7 +106,7 @@ private struct HostRow: View {
     let host: HostRecord
     let status: ConnectionStatus
     /// Every row under Discoverable is unpaired, so printing "Not paired" on
-    /// each one says nothing and the orange dot warns about nothing. The
+    /// each one says nothing and the warning dot warns about nothing. The
     /// address is the line worth reading there. A discovered host that has
     /// stopped answering still says so.
     var isDiscoverable = false
@@ -141,13 +141,13 @@ private struct HostRow: View {
 }
 
 extension ConnectionStatus.Indicator {
-    /// The status dot's color. The palette is the app's existing one: green for
-    /// a host that can stream, orange for one that needs the user, and the
-    /// secondary gray for everything not yet answering.
+    /// The status dot's color. Green for a host that can stream, coral for
+    /// one that needs the user, and the secondary gray for everything not yet
+    /// answering.
     var dotColor: Color {
         switch self {
-        case .ready, .busy, .live: .green
-        case .warning, .error: .orange
+        case .ready, .busy, .live: .servalReady
+        case .warning, .error: .servalWarning
         case .offline, .idle, .connecting: .secondary
         }
     }

@@ -85,7 +85,7 @@ private struct WiFiFastlaneRow: View {
                         if let error = status.lastError {
                             Text(error)
                                 .font(.callout)
-                                .foregroundStyle(.red)
+                                .foregroundStyle(.servalError)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -263,11 +263,11 @@ private struct CrateStatusPill: View {
     }
 
     private var color: Color {
-        guard readyForClipboard else { return .orange }
+        guard readyForClipboard else { return .servalWarning }
         switch state {
         case .notEnabled: return .secondary
-        case .notInstalled: return .orange
-        case .enabled: return .green
+        case .notInstalled: return .servalWarning
+        case .enabled: return .servalReady
         }
     }
 }
@@ -294,15 +294,15 @@ private struct StatusPill: View {
         }
     }
 
-    /// Red rather than orange for `notResponding`. Orange is the approval step,
+    /// Error rather than warning for `notResponding`. Warning is the approval step,
     /// which is one switch away from working and is the user's move to make.
     /// This one is broken and there is nothing waiting on them.
     private var color: Color {
         switch state {
         case .notInstalled: .secondary
-        case .needsApproval: .orange
-        case .enabled: .green
-        case .notResponding: .red
+        case .needsApproval: .servalWarning
+        case .enabled: .servalReady
+        case .notResponding: .servalError
         }
     }
 }

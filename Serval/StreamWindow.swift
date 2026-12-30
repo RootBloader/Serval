@@ -64,7 +64,8 @@ struct StreamWindow: View {
             // to black if the attempt fails. Reconnects keep the last decoded
             // frame instead and never remount this renderer.
             if showsStartingBackdrop {
-                StreamStartingBackdrop(reduceMotion: reduceMotion)
+                StreamStartingBackdrop(stage: startingStatus.title,
+                                       reduceMotion: reduceMotion)
                     // The first decoded frame mounts before this leaves. Keep
                     // the Metal surface above it briefly, then reveal the
                     // picture through a real overlap instead of letting the
@@ -205,6 +206,11 @@ struct StreamWindow: View {
             && showsStartingBackdrop
     }
 
+    /// What the card says. The backdrop stirs when it changes.
+    private var startingStatus: ConnectionStatus {
+        isHoldingSpace ? .connecting(stage: "Holding Space") : controller.status
+    }
+
     private var titleBarText: String {
         controller.host.name
     }
@@ -281,8 +287,7 @@ struct StreamWindow: View {
         } else {
             // One card from the connect through the settle, so the spinner
             // stays put and only the words change.
-            StreamStatusCard(status: isHoldingSpace
-                                 ? .connecting(stage: "Holding Space") : controller.status,
+            StreamStatusCard(status: startingStatus,
                              code: isHoldingSpace ? nil : controller.endingCode,
                              act: act)
         }
@@ -1836,7 +1841,7 @@ private struct StreamToastStack: View {
                                  systemImage: hold.isCommitted
                                     ? "checkmark.circle.fill"
                                     : "exclamationmark.triangle.fill",
-                                 accent: hold.isCommitted ? .green : .orange,
+                                 accent: hold.isCommitted ? .servalReady : .servalWarning,
                                  holdStartedAt: hold.startedAt,
                                  holdDuration: StreamController.holdDuration,
                                  holdIsCommitted: hold.isCommitted)
@@ -1858,7 +1863,7 @@ private struct StreamToastStack: View {
                 if !controller.isPointerCaptured {
                     ToastCapsule(text: "Pointer Released ⌘U",
                                  systemImage: "lock.rectangle.dashed",
-                                 accent: .cyan)
+                                 accent: .servalInfo)
                         .transition(StreamOverlayMotion.transition(reduceMotion: reduceMotion))
                         .allowsHitTesting(false)
                 }
@@ -1906,13 +1911,13 @@ private extension StreamController.TransientToast.Kind {
 
     var accent: Color {
         switch self {
-        case .pointerOverride: .cyan
-        case .microphone, .performance, .wifi, .fastLaneDisabled: .orange
-        // Red rather than the orange the other warnings use. Those name
+        case .pointerOverride: .servalInfo
+        case .microphone, .performance, .wifi, .fastLaneDisabled: .servalWarning
+        // The error color rather than the warning the others use. Those name
         // something the stream is already doing about itself; this one is
         // costing the user input smoothness until they go and change a macOS
         // setting, and it should not read as one more passing hiccup.
-        case .mouseInputGated: .red
+        case .mouseInputGated: .servalError
         }
     }
 }
@@ -1934,7 +1939,7 @@ struct StatisticsOverlay: View {
                 // VideoToolbox, not the decode, whose real cost is in "Client".
                 stat("Handoff", String(format: "%.1f ms", statistics.decodeMilliseconds))
                 // Frames shed in the last second. Every backed-up episode ends
-                // by shedding frames, so orange here is that episode now.
+                // by shedding frames, so a warning here is that episode now.
                 stat("Drops", "\(statistics.droppedFrames)",
                      warning: statistics.droppedFrames > 0)
                 // Renderer depth is deliberately not a tile. A depth of 2
@@ -1980,7 +1985,7 @@ struct StatisticsOverlay: View {
                 // While GameController is authoritative the NSEvent age
                 // describes events `PointerMotionRouter.submit` discards, so
                 // showing it as the stream's input latency, and turning it
-                // orange, reported a number nothing the host received ever
+                // coral, reported a number nothing the host received ever
                 // paid. With Advanced Profiling on the live path has its own
                 // measurement; without it the age still gets shown, because a
                 // stale number beats a blank tile, but it does not warn.
@@ -2053,8 +2058,8 @@ struct StatisticsOverlay: View {
     }
 
     /// The live HDR state. "on N.N" is HDR frames on a display with N.N x SDR
-    /// headroom; "SDR" in orange is a stream that asked for HDR and is getting
-    /// SDR frames from the host; orange on "on" means no headroom, so the
+    /// headroom; "SDR" in coral is a stream that asked for HDR and is getting
+    /// SDR frames from the host; coral on "on" means no headroom, so the
     /// compositor is tone-mapping the PQ frames down before the glass.
     @ViewBuilder private var hdrTile: some View {
         if statistics.hdrActive {
@@ -2090,7 +2095,7 @@ private struct StatisticTile: View, Equatable {
                 .foregroundStyle(.white.opacity(0.45))
             Text(value)
                 .font(.system(size: compact ? 11 : 13, weight: .medium, design: .monospaced))
-                .foregroundStyle(warning ? Color.orange : .white)
+                .foregroundStyle(warning ? Color.servalWarning : .white)
         }
     }
 }
@@ -2135,10 +2140,9 @@ private struct ClipboardOverlay: View {
 
     private var accent: Color {
         switch state.stage {
-        case .transferring: .cyan
-        case .ready: .teal
-        case .completed: .green
-        case .failed: .orange
+        case .transferring, .ready: .servalInfo
+        case .completed: .servalReady
+        case .failed: .servalWarning
         }
     }
 }
@@ -2289,8 +2293,8 @@ private struct HoldProgressBar: NSViewRepresentable {
 
         func configure(startedAt: TimeInterval, duration: TimeInterval,
                        isCommitted: Bool) {
-            progressLayer.backgroundColor = (isCommitted
-                ? NSColor.systemGreen : NSColor.systemOrange)
+            progressLayer.backgroundColor = NSColor(isCommitted
+                ? Color.servalReady : .servalWarning)
                 .withAlphaComponent(0.85).cgColor
 
             if isCommitted {

@@ -603,7 +603,7 @@ private struct WakeButton: View {
 
     private var tint: Color? {
         switch effectiveState {
-        case .failed: .red
+        case .failed: .servalError
         case .ready, .waiting: nil
         case .unpaired, .missingMAC, .noAddress, .notNeeded, .checking: .gray
         }
@@ -665,18 +665,18 @@ private struct ExtensionsOfflineBadge: View {
         Button(action: open) {
             HStack(spacing: 7) {
                 Circle()
-                    .fill(.red)
+                    .fill(.servalError)
                     .frame(width: 7, height: 7)
                 Text("Extension(s) offline")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.red)
+                    .foregroundStyle(.servalError)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .background(Color.red.opacity(0.12), in: Capsule())
+            .background(Color.servalError.opacity(0.12), in: Capsule())
             .overlay {
                 Capsule()
-                    .strokeBorder(Color.red.opacity(0.20))
+                    .strokeBorder(Color.servalError.opacity(0.20))
             }
             .fixedSize()
         }

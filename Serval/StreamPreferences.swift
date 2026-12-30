@@ -1195,7 +1195,7 @@ struct FrameRatePicker: View {
                     } icon: {
                         Image(systemName: "exclamationmark.triangle.fill")
                     }
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(.servalWarning)
                 }
             }
         }

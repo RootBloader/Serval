@@ -7,10 +7,12 @@ import SwiftUI
 /// entrance and exit opacity; Metal owns only the pixels inside it, so a phase
 /// change does not drive a per-frame SwiftUI update.
 struct StreamStartingBackdrop: View {
+    /// The words on the status card. Each change stirs the picture.
+    let stage: String
     let reduceMotion: Bool
 
     var body: some View {
-        StreamStartingMetalView(reduceMotion: reduceMotion)
+        StreamStartingMetalView(stage: stage, reduceMotion: reduceMotion)
             .accessibilityHidden(true)
             .allowsHitTesting(false)
             .ignoresSafeArea()
@@ -19,14 +21,17 @@ struct StreamStartingBackdrop: View {
 
 /// Hosts the small, independent Metal renderer used while the stream connects.
 private struct StreamStartingMetalView: NSViewRepresentable {
+    let stage: String
     let reduceMotion: Bool
 
     func makeNSView(context: Context) -> NSView {
-        StreamStartingBackdropView(reduceMotion: reduceMotion) ?? NSView()
+        StreamStartingBackdropView(stage: stage, reduceMotion: reduceMotion) ?? NSView()
     }
 
     func updateNSView(_ view: NSView, context: Context) {
-        (view as? StreamStartingBackdropView)?.reduceMotion = reduceMotion
+        guard let view = view as? StreamStartingBackdropView else { return }
+        view.stage = stage
+        view.reduceMotion = reduceMotion
     }
 
     static func dismantleNSView(_ view: NSView, coordinator: ()) {
@@ -62,6 +67,13 @@ private final class StreamStartingBackdropView: NSView {
     private var didDrawInLayout = false
     private var isStopped = false
 
+    var stage: String {
+        didSet {
+            guard stage != oldValue, !reduceMotion else { return }
+            renderer.step()
+        }
+    }
+
     var reduceMotion: Bool {
         didSet {
             guard reduceMotion != oldValue else { return }
@@ -70,7 +82,7 @@ private final class StreamStartingBackdropView: NSView {
         }
     }
 
-    init?(reduceMotion: Bool) {
+    init?(stage: String, reduceMotion: Bool) {
         guard let device = MTLCreateSystemDefaultDevice(),
               let renderer = StreamStartingBackdropRenderer(
                   device: device, drawableFormat: Self.pixelFormat) else {
@@ -78,6 +90,7 @@ private final class StreamStartingBackdropView: NSView {
         }
         self.device = device
         self.renderer = renderer
+        self.stage = stage
         self.reduceMotion = reduceMotion
         super.init(frame: .zero)
         wantsLayer = true
@@ -180,10 +193,8 @@ private final class StreamStartingBackdropView: NSView {
     /// drawn at more pixels than it is shown at and downsampled, which costs
     /// nothing here and removes any chance of a stair-stepped gradient.
     ///
-    /// There is no resolution cap. The old field here capped the long edge at
-    /// 1280 px because it cost thirteen passes a frame; this is one fragment
-    /// pass with no offscreen targets, so full native resolution is affordable
-    /// and the picture stays sharp on a 5K display.
+    /// There is no resolution cap. Only one pass runs at this size, four
+    /// texture reads a pixel, and the picture stays smooth on a 5K display.
     private func updateDrawableSize() {
         guard let layer = metalLayer else { return }
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2

@@ -132,7 +132,7 @@ struct PairedDevicesSection: View {
             if let error = devices.error {
                 Text(error)
                     .font(.callout)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(.servalError)
                     .fixedSize(horizontal: false, vertical: true)
             }
         } header: {

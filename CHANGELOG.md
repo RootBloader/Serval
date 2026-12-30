@@ -4,6 +4,10 @@ What changes in each version of Serval, newest first.
 
 ## [Unreleased]
 
+- Serval has a new look, Serval Black: graphite with gold. The app icon is a closer crop of the cat, drawn in gold. Buttons, switches & selections are gold instead of orange.
+- Warnings no longer look like ordinary controls. They were orange beside an orange accent, & are now coral. Errors are pink-red, & progress is blue.
+- The connecting picture is redrawn as three layers of soft, coat-like spots. They turn slowly in opposite directions while long waves pass through them, at one steady speed. Each connection step speeds the whole picture up for about a second, & steps that arrive together don't add up. The spots are laid out differently for every stream. Reduce Motion still holds the picture still.
+
 ## [1.11.1] - 2026-12-28
 
 - The Dock hides again when a fullscreen stream is chosen in Mission Control. With one display, macOS could leave it drawn over the picture while reporting it hidden. Serval now checks whether the Dock is really gone, & asks again if it isn't.
