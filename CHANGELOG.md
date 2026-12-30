@@ -4,6 +4,8 @@ What changes in each version of Serval, newest first.
 
 ## [Unreleased]
 
+## [1.13.2] - 2026-12-30
+
 - A click made while the mouse is moving fast lands where the button went down. Movement from after the press could be added to the movement before it, which put the pointer past the target by the time the click arrived.
 - Fast mouse movement can't hold up keys & clicks. Serval kept sending new movement for as long as it came in, & everything queued behind it waited.
 - Lost packets do less damage to the picture. After a large frame lost one of its parts, the loss of the next frame wasn't reported to Caracal, & a keyframe that arrived incomplete could be taken as received. Both now get a replacement frame.
