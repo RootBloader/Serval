@@ -401,8 +401,8 @@ public struct MoonlightControllerEventSink: ControllerEventSink {
                                     state: ControllerInputState) {
         let wire = state.wireState
         _ = LiSendMultiControllerEvent(
-            Int16(slot),
-            Int16(bitPattern: activeMask),
+            slot,
+            activeMask,
             Int32(bitPattern: wire.buttonFlags),
             wire.leftTrigger,
             wire.rightTrigger,

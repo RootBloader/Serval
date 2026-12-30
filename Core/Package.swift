@@ -210,11 +210,13 @@ let package = Package(
         ),
         // moonlight-common-c, compiled from the submodule at the repository root
         // (reached through the `vendor` symlink). PlatformCrypto.c is excluded;
-        // MoonlightCrypto provides those symbols natively.
+        // MoonlightCrypto provides the symbols the core uses natively. Pairing.c
+        // is excluded too: Serval pairs in Swift, and it needs Expat and OpenSSL.
         .target(
             name: "CMoonlight",
             path: "Sources/CMoonlight",
             exclude: [
+                "vendor/src/Pairing.c",
                 "vendor/src/PlatformCrypto.c"
             ],
             sources: [

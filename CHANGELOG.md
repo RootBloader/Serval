@@ -4,6 +4,14 @@ What changes in each version of Serval, newest first.
 
 ## [Unreleased]
 
+- A click made while the mouse is moving fast lands where the button went down. Movement from after the press could be added to the movement before it, which put the pointer past the target by the time the click arrived.
+- Fast mouse movement can't hold up keys & clicks. Serval kept sending new movement for as long as it came in, & everything queued behind it waited.
+- Lost packets do less damage to the picture. After a large frame lost one of its parts, the loss of the next frame wasn't reported to Caracal, & a keyframe that arrived incomplete could be taken as received. Both now get a replacement frame.
+- A packet rebuilt by error correction keeps the size Caracal sent. With a smaller packet size set on the host, the rebuilt ones added zeros to the middle of the frame & corrupted it.
+- Sound waits longer for a late packet on a network that delivers them out of order: 30 ms, up from about 10. Skipping one early leaves a gap.
+- Another device on the network can't end a stream with a forged disconnect message. Serval acted on any 12-byte one, whoever sent it. It now has to come from the PC's address & carry the stream's own IDs. A connection setup or control message that's recorded & sent again is refused too.
+- The protocol code is up to date with moonlight-common-c of 2026-12-27. That also limits a broken video frame to 32 MB of memory, where a run of bad packets could use any amount, & fixes races between threads when a stream starts, loses packets or ends.
+
 ## [1.13.1] - 2026-12-29
 
 - More failures use pink-red, the error color. A dropped stream or a failed connect had a plain white icon, a host list that wouldn't load had a gray one, & failed pairing, Add Host, Jumpstart, paste & host settings errors used the coral meant for warnings.

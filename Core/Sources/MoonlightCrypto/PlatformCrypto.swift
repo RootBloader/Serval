@@ -12,8 +12,15 @@ import Foundation
 //  - GCM calls are one-shot; the IV may change from message to message.
 //  - CBC contexts stream: cipher state chains across calls until
 //    CIPHER_FLAG_RESET_IV, and CIPHER_FLAG_FINISH ends a padded message.
-//  - CIPHER_FLAG_PAD_TO_BLOCK_SIZE pads the input buffer *in place*, and only
-//    up to the next block boundary (no extra block when already aligned).
+//  - CIPHER_FLAG_PAD_TO_BLOCK_SIZE pads the input buffer *in place*. PKCS#7
+//    always adds padding, so an aligned input grows by a whole block.
+//  - GCM decryption refuses a sequence number it has already accepted, unless
+//    CIPHER_FLAG_NO_REPLAY_CHECK is set. Only a message that authenticates is
+//    recorded, so a forged one can't block the real one.
+//
+// The C prototypes are in PlatformCrypto.h. Nothing checks these signatures
+// against them, so a changed parameter there compiles, links and misreads its
+// arguments. PlatformCryptoTests calls through the C header to catch that.
 
 private let ALGORITHM_AES_CBC: Int32 = 1
 private let ALGORITHM_AES_GCM: Int32 = 2
@@ -21,13 +28,83 @@ private let ALGORITHM_AES_GCM: Int32 = 2
 private let CIPHER_FLAG_RESET_IV: Int32 = 0x01
 private let CIPHER_FLAG_FINISH: Int32 = 0x02
 private let CIPHER_FLAG_PAD_TO_BLOCK_SIZE: Int32 = 0x04
+private let CIPHER_FLAG_NO_REPLAY_CHECK: Int32 = 0x08
 
 private let aesBlockSize = 16
+
+/// Which of the last 512 sequence numbers have been accepted, as in
+/// PlatformCrypto.c. Bit `n` of the bitmap is `newest - n`.
+private struct ReplayWindow {
+    static let size: UInt32 = 512
+
+    private var newest: UInt32?
+    private var seen: (UInt64, UInt64, UInt64, UInt64, UInt64, UInt64, UInt64, UInt64)
+        = (0, 0, 0, 0, 0, 0, 0, 0)
+
+    /// Sequence numbers wrap, so one is newer when it's less than half the
+    /// range ahead.
+    private static func isNewer(_ sequence: UInt32, than newest: UInt32) -> Bool {
+        let ahead = sequence &- newest
+        return ahead > 0 && ahead < 0x8000_0000
+    }
+
+    func isReplay(_ sequence: UInt32) -> Bool {
+        guard let newest, !Self.isNewer(sequence, than: newest) else { return false }
+        let age = newest &- sequence
+        guard age < Self.size else { return true }
+        return withUnsafeBytes(of: seen) { bytes in
+            bytes.bindMemory(to: UInt64.self)[Int(age / 64)] & (1 << UInt64(age % 64)) != 0
+        }
+    }
+
+    mutating func record(_ sequence: UInt32) {
+        guard let newest else {
+            self.newest = sequence
+            seen.0 = 1
+            return
+        }
+        if Self.isNewer(sequence, than: newest) {
+            slide(by: sequence &- newest)
+            self.newest = sequence
+        } else {
+            mark(age: newest &- sequence)
+        }
+    }
+
+    private mutating func mark(age: UInt32) {
+        guard age < Self.size else { return }
+        withUnsafeMutableBytes(of: &seen) { bytes in
+            bytes.bindMemory(to: UInt64.self)[Int(age / 64)] |= 1 << UInt64(age % 64)
+        }
+    }
+
+    private mutating func slide(by distance: UInt32) {
+        withUnsafeMutableBytes(of: &seen) { bytes in
+            let words = bytes.bindMemory(to: UInt64.self)
+            let wordShift = Int(min(distance, Self.size) / 64)
+            let bitShift = UInt64(distance % 64)
+            for index in words.indices.reversed() {
+                let source = index - wordShift
+                var word = source >= 0 ? words[source] << bitShift : 0
+                if bitShift > 0, source >= 1 {
+                    word |= words[source - 1] >> (64 - bitShift)
+                }
+                words[index] = word
+            }
+        }
+        mark(age: 0)
+    }
+}
 
 private final class CryptoContext {
     var cryptor: CCCryptorRef?
     var operation = CCOperation(kCCEncrypt)
     var key = [UInt8]()
+    var replayWindows: [ReplayWindow]
+
+    init(replayWindowCount: Int) {
+        replayWindows = Array(repeating: ReplayWindow(), count: replayWindowCount)
+    }
 
     deinit {
         if let cryptor {
@@ -37,8 +114,9 @@ private final class CryptoContext {
 }
 
 @_cdecl("PltCreateCryptoContext")
-public func PltCreateCryptoContext() -> UnsafeMutableRawPointer? {
-    UnsafeMutableRawPointer(Unmanaged.passRetained(CryptoContext()).toOpaque())
+public func PltCreateCryptoContext(_ replayWindowCount: UInt8) -> UnsafeMutableRawPointer? {
+    let context = CryptoContext(replayWindowCount: Int(replayWindowCount))
+    return UnsafeMutableRawPointer(Unmanaged.passRetained(context).toOpaque())
 }
 
 @_cdecl("PltDestroyCryptoContext")
@@ -48,9 +126,11 @@ public func PltDestroyCryptoContext(_ context: UnsafeMutableRawPointer?) {
 }
 
 @_cdecl("PltGenerateRandomData")
-public func PltGenerateRandomData(_ data: UnsafeMutableRawPointer?, _ length: Int32) {
-    guard let data, length > 0 else { return }
+public func PltGenerateRandomData(_ data: UnsafeMutablePointer<UInt8>?, _ length: Int32) -> Bool {
+    if length == 0 { return true }
+    guard let data, length > 0 else { return false }
     arc4random_buf(data, Int(length))
+    return true
 }
 
 @_cdecl("PltEncryptMessage")
@@ -85,14 +165,11 @@ public func PltEncryptMessage(_ context: UnsafeMutableRawPointer?, _ algorithm: 
 
         var effectiveLength = Int(inputDataLength)
         if (flags & CIPHER_FLAG_PAD_TO_BLOCK_SIZE) != 0 {
-            // Matches addPkcs7PaddingInPlace(): rounds up to the block boundary,
-            // adding nothing when the input is already aligned.
-            let paddedLength = (effectiveLength + aesBlockSize - 1) / aesBlockSize * aesBlockSize
-            let paddingByte = UInt8(aesBlockSize - (effectiveLength % aesBlockSize))
-            if paddedLength > effectiveLength {
-                (inputData + effectiveLength).initialize(repeating: paddingByte, count: paddedLength - effectiveLength)
-            }
-            effectiveLength = paddedLength
+            // Matches addPkcs7PaddingInPlace(). The caller's buffer has room for
+            // ROUND_TO_PKCS7_PADDED_LEN() bytes.
+            let padding = aesBlockSize - effectiveLength % aesBlockSize
+            (inputData + effectiveLength).initialize(repeating: UInt8(padding), count: padding)
+            effectiveLength += padding
         }
 
         let box = Unmanaged<CryptoContext>.fromOpaque(context).takeUnretainedValue()
@@ -108,6 +185,7 @@ public func PltEncryptMessage(_ context: UnsafeMutableRawPointer?, _ algorithm: 
 
 @_cdecl("PltDecryptMessage")
 public func PltDecryptMessage(_ context: UnsafeMutableRawPointer?, _ algorithm: Int32, _ flags: Int32,
+                              _ replayWindowIndex: UInt8, _ sequenceNumber: UInt32,
                               _ key: UnsafeMutablePointer<UInt8>?, _ keyLength: Int32,
                               _ iv: UnsafeMutablePointer<UInt8>?, _ ivLength: Int32,
                               _ tag: UnsafeMutablePointer<UInt8>?, _ tagLength: Int32,
@@ -117,10 +195,16 @@ public func PltDecryptMessage(_ context: UnsafeMutableRawPointer?, _ algorithm: 
           keyLength == kCCKeySizeAES128 else {
         return false
     }
+    let box = Unmanaged<CryptoContext>.fromOpaque(context).takeUnretainedValue()
 
     switch algorithm {
     case ALGORITHM_AES_GCM:
         guard let tag, tagLength == aesBlockSize, let inputData else { return false }
+        let window = (flags & CIPHER_FLAG_NO_REPLAY_CHECK) == 0 ? Int(replayWindowIndex) : nil
+        if let window {
+            guard box.replayWindows.indices.contains(window),
+                  !box.replayWindows[window].isReplay(sequenceNumber) else { return false }
+        }
         do {
             let sealedBox = try AES.GCM.SealedBox(nonce: AES.GCM.Nonce(data: Data(bytes: iv, count: Int(ivLength))),
                                                   ciphertext: Data(bytes: inputData, count: Int(inputDataLength)),
@@ -129,6 +213,9 @@ public func PltDecryptMessage(_ context: UnsafeMutableRawPointer?, _ algorithm: 
                                              using: SymmetricKey(data: Data(bytes: key, count: Int(keyLength))))
             plaintext.copyBytes(to: outputData, count: plaintext.count)
             outputDataLength.pointee = Int32(plaintext.count)
+            if let window {
+                box.replayWindows[window].record(sequenceNumber)
+            }
             return true
         } catch {
             return false
@@ -136,7 +223,6 @@ public func PltDecryptMessage(_ context: UnsafeMutableRawPointer?, _ algorithm: 
 
     case ALGORITHM_AES_CBC:
         guard tag == nil, tagLength == 0, let inputData else { return false }
-        let box = Unmanaged<CryptoContext>.fromOpaque(context).takeUnretainedValue()
         return cbcCrypt(box, CCOperation(kCCDecrypt), flags,
                         key: key, keyLength: keyLength, iv: iv,
                         input: inputData, inputLength: Int(inputDataLength),

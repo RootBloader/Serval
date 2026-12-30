@@ -8,9 +8,9 @@
 
 /// Bridges moonlight-common-c's logger to Swift.
 ///
-/// The core's `logMessage` callback is a C variadic function, which Swift
-/// cannot implement. This formats the varargs into a buffer and hands Swift a
-/// plain string. Without it the core's default logger discards every line.
+/// The core's logging callback is a C variadic function, which Swift cannot
+/// implement. This formats the varargs into a buffer and hands Swift a plain
+/// string. Without it the core prints every line to stdout.
 void ServalLogSetSink(void (*sink)(const char *message));
 
 /// With verbose off (Advanced Profiling off), stage bookkeeping, port lines
@@ -30,7 +30,7 @@ void ServalLogMessage(const char *format, ...) __attribute__((format(printf, 1, 
 
 /// ``ServalLogMessage`` as a function pointer. Swift can call a C variadic
 /// function but can't take its address, so C hands the pointer back for
-/// `CONNECTION_LISTENER_CALLBACKS.logMessage`.
+/// `LiSetLoggingCallback`.
 typedef void (*ServalLogFunction)(const char *format, ...);
 ServalLogFunction ServalLogMessageFunction(void);
 

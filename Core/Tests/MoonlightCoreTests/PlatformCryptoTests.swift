@@ -27,7 +27,7 @@ private func hex(_ string: String) -> [UInt8] {
                                    + "21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e091473f5985")
         let expectedTag = hex("4d5c2af327cd64a62cf35abd2ba6fab4")
 
-        let ctx = PltCreateCryptoContext()
+        let ctx = PltCreateCryptoContext(0)
         defer { PltDestroyCryptoContext(ctx) }
 
         var ciphertext = [UInt8](repeating: 0, count: plaintext.count)
@@ -63,7 +63,7 @@ private func hex(_ string: String) -> [UInt8] {
             var iv = hex(vector.iv)
             var message = hex(vector.msg)
 
-            let ctx = PltCreateCryptoContext()
+            let ctx = PltCreateCryptoContext(0)
             defer { PltDestroyCryptoContext(ctx) }
 
             var ciphertext = [UInt8](repeating: 0, count: message.count)
@@ -86,8 +86,8 @@ private func hex(_ string: String) -> [UInt8] {
         PltGenerateRandomData(&iv, 16)
         var message = [UInt8]("serval control stream payload".utf8)
 
-        let encryptCtx = PltCreateCryptoContext()
-        let decryptCtx = PltCreateCryptoContext()
+        let encryptCtx = PltCreateCryptoContext(0)
+        let decryptCtx = PltCreateCryptoContext(0)
         defer {
             PltDestroyCryptoContext(encryptCtx)
             PltDestroyCryptoContext(decryptCtx)
@@ -102,7 +102,7 @@ private func hex(_ string: String) -> [UInt8] {
                                   &ciphertext, &outLength))
 
         var decrypted = [UInt8](repeating: 0, count: message.count)
-        #expect(PltDecryptMessage(decryptCtx, ALGORITHM_AES_GCM, 0,
+        #expect(PltDecryptMessage(decryptCtx, ALGORITHM_AES_GCM, CIPHER_FLAG_NO_REPLAY_CHECK, 0, 0,
                                   &key, 16, &iv, 16, &tag, 16,
                                   &ciphertext, outLength,
                                   &decrypted, &outLength))
@@ -110,7 +110,7 @@ private func hex(_ string: String) -> [UInt8] {
 
         var corruptTag = tag
         corruptTag[0] ^= 0xFF
-        #expect(!PltDecryptMessage(decryptCtx, ALGORITHM_AES_GCM, 0,
+        #expect(!PltDecryptMessage(decryptCtx, ALGORITHM_AES_GCM, CIPHER_FLAG_NO_REPLAY_CHECK, 0, 0,
                                    &key, 16, &iv, 16, &corruptTag, 16,
                                    &ciphertext, outLength,
                                    &decrypted, &outLength))
@@ -135,7 +135,7 @@ private func hex(_ string: String) -> [UInt8] {
             "3ff1caa1681fac09120eca307586e1a7",
         ].map(hex)
 
-        let ctx = PltCreateCryptoContext()
+        let ctx = PltCreateCryptoContext(0)
         defer { PltDestroyCryptoContext(ctx) }
 
         for (plainBlock, expectedBlock) in zip(plaintextBlocks, expectedCiphertextBlocks) {
@@ -158,7 +158,7 @@ private func hex(_ string: String) -> [UInt8] {
         var key = [UInt8](repeating: 0, count: 16)
         PltGenerateRandomData(&key, 16)
 
-        let decryptCtx = PltCreateCryptoContext()
+        let decryptCtx = PltCreateCryptoContext(0)
         defer { PltDestroyCryptoContext(decryptCtx) }
 
         for packetIndex in 0..<3 {
@@ -167,12 +167,12 @@ private func hex(_ string: String) -> [UInt8] {
             let message = [UInt8]("audio packet #\(packetIndex), deliberately unaligned.".utf8)
 
             // Encrypt with a fresh context using in-place padding, as senders do.
-            let paddedLength = (message.count + 15) / 16 * 16
+            let paddedLength = (message.count / 16 + 1) * 16
             var padded = message + [UInt8](repeating: 0, count: paddedLength - message.count)
             var ciphertext = [UInt8](repeating: 0, count: paddedLength)
             var outLength: Int32 = 0
 
-            let encryptCtx = PltCreateCryptoContext()
+            let encryptCtx = PltCreateCryptoContext(0)
             #expect(PltEncryptMessage(encryptCtx, ALGORITHM_AES_CBC, CIPHER_FLAG_PAD_TO_BLOCK_SIZE,
                                       &key, 16, &iv, 16, nil, 0,
                                       &padded, Int32(message.count),
@@ -181,7 +181,7 @@ private func hex(_ string: String) -> [UInt8] {
             #expect(Int(outLength) == paddedLength)
 
             var decrypted = [UInt8](repeating: 0, count: paddedLength)
-            #expect(PltDecryptMessage(decryptCtx, ALGORITHM_AES_CBC, CIPHER_FLAG_RESET_IV | CIPHER_FLAG_FINISH,
+            #expect(PltDecryptMessage(decryptCtx, ALGORITHM_AES_CBC, CIPHER_FLAG_RESET_IV | CIPHER_FLAG_FINISH, 0, 0,
                                       &key, 16, &iv, 16, nil, 0,
                                       &ciphertext, outLength,
                                       &decrypted, &outLength))
@@ -191,8 +191,148 @@ private func hex(_ string: String) -> [UInt8] {
 
     @Test func randomDataIsGenerated() {
         var buffer = [UInt8](repeating: 0, count: 64)
-        PltGenerateRandomData(&buffer, 64)
+        #expect(PltGenerateRandomData(&buffer, 64))
         #expect(buffer.contains { $0 != 0 })
+        #expect(PltGenerateRandomData(nil, 0))
+        #expect(!PltGenerateRandomData(nil, 1))
+    }
+
+    // An aligned plaintext still gets a whole block of padding. Without one the
+    // receiver strips real data, or refuses the packet.
+    @Test func cbcInPlacePaddingOfAnAlignedBlock() {
+        var key = [UInt8](repeating: 7, count: 16)
+        var iv = [UInt8](repeating: 9, count: 16)
+        let message = [UInt8](repeating: 0x41, count: 32)
+        var padded = message + [UInt8](repeating: 0, count: 16)
+        var ciphertext = [UInt8](repeating: 0, count: 48)
+        var length: Int32 = 0
+
+        let encryptCtx = PltCreateCryptoContext(0)
+        let decryptCtx = PltCreateCryptoContext(0)
+        defer {
+            PltDestroyCryptoContext(encryptCtx)
+            PltDestroyCryptoContext(decryptCtx)
+        }
+        #expect(PltEncryptMessage(encryptCtx, ALGORITHM_AES_CBC, CIPHER_FLAG_PAD_TO_BLOCK_SIZE,
+                                  &key, 16, &iv, 16, nil, 0, &padded, 32, &ciphertext, &length))
+        #expect(length == 48)
+        #expect(padded.suffix(16).allSatisfy { $0 == 16 })
+
+        var decrypted = [UInt8](repeating: 0, count: 64)
+        #expect(PltDecryptMessage(decryptCtx, ALGORITHM_AES_CBC,
+                                  CIPHER_FLAG_RESET_IV | CIPHER_FLAG_FINISH, 0, 0,
+                                  &key, 16, &iv, 16, nil, 0, &ciphertext, length, &decrypted, &length))
+        #expect(Array(decrypted.prefix(Int(length))) == message)
+    }
+}
+
+/// The control stream gives every ENet channel its own replay window, and the
+/// RTSP handshake has one. These go through the C header, so they also fail if
+/// its parameters and MoonlightCrypto's stop matching.
+@Suite struct ReplayWindowTests {
+    /// Seals a four-byte message once and opens it under any sequence number:
+    /// the number is only bookkeeping to the crypto layer.
+    private final class Opener {
+        private let context: PPLT_CRYPTO_CONTEXT?
+        private var key = [UInt8](repeating: 1, count: 16)
+        private var iv = [UInt8](repeating: 2, count: 12)
+        private var tag = [UInt8](repeating: 0, count: 16)
+        private var ciphertext = [UInt8](repeating: 0, count: 4)
+
+        init(windows: UInt8) {
+            context = PltCreateCryptoContext(windows)
+            let encryptCtx = PltCreateCryptoContext(0)
+            defer { PltDestroyCryptoContext(encryptCtx) }
+            var message: [UInt8] = [1, 2, 3, 4]
+            var length: Int32 = 0
+            #expect(PltEncryptMessage(encryptCtx, ALGORITHM_AES_GCM, 0, &key, 16, &iv, 12, &tag, 16,
+                                      &message, 4, &ciphertext, &length))
+        }
+
+        deinit { PltDestroyCryptoContext(context) }
+
+        func open(_ sequence: UInt32, window: UInt8 = 0, flags: Int32 = 0, forged: Bool = false) -> Bool {
+            var tag = tag
+            if forged { tag[0] ^= 0xFF }
+            var output = [UInt8](repeating: 0, count: 4)
+            var length: Int32 = 0
+            let opened = PltDecryptMessage(context, ALGORITHM_AES_GCM, flags, window, sequence,
+                                           &key, 16, &iv, 12, &tag, 16, &ciphertext, 4, &output, &length)
+            #expect(!opened || output == [1, 2, 3, 4])
+            return opened
+        }
+    }
+
+    @Test func eachNumberIsAcceptedOnce() {
+        let opener = Opener(windows: 1)
+        for sequence: UInt32 in [0, 1, 2, 5, 3, 70, 4, 69] {
+            #expect(opener.open(sequence))
+        }
+        for sequence: UInt32 in [0, 1, 2, 3, 4, 5, 69, 70] {
+            #expect(!opener.open(sequence))
+        }
+        #expect(opener.open(68))
+    }
+
+    @Test func numbersOlderThanTheWindowAreRefused() {
+        let opener = Opener(windows: 1)
+        #expect(opener.open(1000))
+        #expect(!opener.open(1000 - 512))
+        #expect(opener.open(1000 - 511))
+        #expect(!opener.open(1000 - 511))
+        // A jump past the whole window forgets what was in it.
+        #expect(opener.open(5000))
+        #expect(opener.open(4999))
+        #expect(!opener.open(1000))
+    }
+
+    @Test func numbersWrapAround() {
+        let opener = Opener(windows: 1)
+        #expect(opener.open(.max - 1))
+        #expect(opener.open(1))
+        #expect(opener.open(.max))
+        #expect(opener.open(0))
+        #expect(!opener.open(.max - 1))
+        #expect(!opener.open(.max))
+    }
+
+    @Test func windowsAreSeparate() {
+        let opener = Opener(windows: 48)
+        #expect(opener.open(9, window: 0))
+        #expect(opener.open(9, window: 47))
+        #expect(!opener.open(9, window: 47))
+        #expect(!opener.open(10, window: 48))
+    }
+
+    @Test func aForgedMessageDoesNotUseUpItsNumber() {
+        let opener = Opener(windows: 1)
+        #expect(!opener.open(7, forged: true))
+        #expect(opener.open(7))
+        #expect(!opener.open(4000, forged: true))
+        #expect(opener.open(8))
+    }
+
+    @Test func videoSkipsTheCheck() {
+        let opener = Opener(windows: 0)
+        #expect(opener.open(0, flags: CIPHER_FLAG_NO_REPLAY_CHECK))
+        #expect(opener.open(0, flags: CIPHER_FLAG_NO_REPLAY_CHECK))
+    }
+
+    /// Against a plain set, so the bitmap's shifts are checked at every offset.
+    @Test func matchesASetOfAcceptedNumbers() {
+        let opener = Opener(windows: 1)
+        var generator = SystemRandomNumberGenerator()
+        var accepted = Set<UInt32>()
+        var newest: UInt32 = 10_000
+        #expect(opener.open(newest))
+        accepted.insert(newest)
+        for _ in 0..<4000 {
+            let sequence = UInt32(Int(newest) + Int.random(in: -600...140, using: &generator))
+            let expected = sequence > newest || (newest - sequence < 512 && !accepted.contains(sequence))
+            #expect(opener.open(sequence) == expected)
+            if expected { accepted.insert(sequence) }
+            newest = max(newest, sequence)
+        }
     }
 }
 

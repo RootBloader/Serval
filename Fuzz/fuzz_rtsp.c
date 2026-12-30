@@ -5,10 +5,10 @@
 #include <string.h>
 #include "Rtsp.h"
 
-// The Limelog macro in Platform.h reads ListenerCallbacks; RtspParser.c never
-// calls Limelog, but define the symbol so any future path links.
+// The Limelog macro reads LogMessageCb; RtspParser.c never calls Limelog, but
+// define the symbol so any future path links.
 #include "Limelight.h"
-CONNECTION_LISTENER_CALLBACKS ListenerCallbacks;
+LiLogMessage LogMessageCb;
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     if (size == 0) return 0;

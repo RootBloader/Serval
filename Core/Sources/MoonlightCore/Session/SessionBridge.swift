@@ -683,21 +683,21 @@ enum SessionCallbacks {
         //
         // The reference-frame-invalidation flags cover the three codecs the
         // renderer decodes; the core applies whichever matches the negotiated
-        // format (Misc.c:122-125). What they change: when the DEPACKETIZER
+        // format (Misc.c). What they change: when the DEPACKETIZER
         // loses a frame to the network, recovery becomes a request that the
         // host encode its next frame without referencing the lost range, a
-        // partial refresh instead of a full IDR (VideoDepacketizer.c:795,
-        // ControlStream.c:389-412). The decoder never sees a frame that
+        // partial refresh instead of a full IDR (notifyFrameLost,
+        // queueFrameInvalidationTuple). The decoder never sees a frame that
         // references the hole: while the invalidation is pending the
         // depacketizer drops every complete frame, widening the invalidated
         // range with each one, until Sunshine's frame header marks one as
         // IDR, intra-refresh, or post-invalidation P (frame types 2, 4, 5;
-        // VideoDepacketizer.c:858-894, 1078-1100). What the recovery frame
+        // processRtpPayloadLocked). What the recovery frame
         // references is therefore frames VideoToolbox has already decoded,
         // and any frame VideoToolbox itself fails on still returns
         // DR_NEED_IDR, which the core turns into a full IDR request and a
         // flush of pending invalidations no matter what these flags say
-        // (VideoDepacketizer.c:288-291, LiRequestIdrFrame). The renderer's
+        // (LiCompleteVideoFrame, LiRequestIdrFrame). The renderer's
         // DR_NEED_IDR paths, the `DecodeBacklog` refusal and the
         // decode-fail path, keep that meaning; converting them to
         // reported-range invalidation would need a promise about which
@@ -705,7 +705,7 @@ enum SessionCallbacks {
         // asynchronous pipeline cannot make.
         //
         // Advertising RFI also flips the SDP maxNumReferenceFrames request
-        // from 1 to unrestricted (SdpGenerator.c:464-475), so the host may
+        // from 1 to unrestricted (SdpGenerator.c), so the host may
         // encode against the codec's full reference set. That is safe here
         // because the bitstream is submitted unpatched, as Limelight.h
         // requires for RFI, and decode runs without temporal processing, so
@@ -763,13 +763,6 @@ enum SessionCallbacks {
         // protocol, so this benefits every host Serval talks to.
         callbacks.setHdrMode = listenerSetHdrMode
         callbacks.cursorSync = listenerCursorSync
-        // The core's account of what it is doing: every RTSP request and
-        // reply, the negotiated parameters, and the reason a stage failed.
-        // Its default logger discards all of it, and a stream that will not
-        // start then reports one bare error code. ``ServalLogMessage`` is a C
-        // shim because the callback is variadic and Swift cannot implement
-        // one; it formats and hands the line to ``ServalCoreLog``.
-        callbacks.logMessage = ServalLogMessageFunction()
         // GameController cannot reproduce the host's raw ten-byte DualSense
         // adaptive-trigger payload, so setAdaptiveTriggers remains unset.
         return callbacks
@@ -933,7 +926,19 @@ private func listenerSetControllerLED(_ controllerNumber: UInt16,
 /// existed, and put the highest-volume lines Serval produces into a system
 /// resource shared with every other process on the Mac.
 public enum ServalCoreLog {
+    /// The core's account of what it is doing: every RTSP request and reply,
+    /// the negotiated parameters, and the reason a stage failed. Without a
+    /// callback the core prints all of it to stdout, and a stream that will not
+    /// start then reports one bare error code. ``ServalLogMessage`` is a C shim
+    /// because the callback is variadic and Swift cannot implement one.
+    ///
+    /// Set once per process: Limelight.h forbids setting it while any other
+    /// call into the core is running, and it never changes.
+    private static let callbackInstalled: Void =
+        LiSetLoggingCallback(ServalLogMessageFunction())
+
     static func install() {
+        _ = callbackInstalled
         CoreLogDiagnostics.reset()
         ServalLogResetRecoveryCounters()
         ServalLogSetSink(coreLogSink)

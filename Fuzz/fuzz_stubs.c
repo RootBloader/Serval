@@ -8,6 +8,8 @@
 // Connection.c globals the depacketizer and queues read.
 STREAM_CONFIGURATION StreamConfig;
 CONNECTION_LISTENER_CALLBACKS ListenerCallbacks;
+static void discardLogMessage(const char* format, ...) { (void)format; }
+LiLogMessage LogMessageCb = discardLogMessage; // NULL would print to stdout
 DECODER_RENDERER_CALLBACKS VideoCallbacks;
 AUDIO_RENDERER_CALLBACKS AudioCallbacks;
 int NegotiatedVideoFormat;
