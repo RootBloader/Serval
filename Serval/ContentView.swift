@@ -519,6 +519,14 @@ private struct PermanentHostSplitView: NSViewRepresentable {
             applyLayout(in: splitView)
         }
 
+        /// Dragging the divider sets the panes' frames & calls nothing else here,
+        /// so without this the two hosts keep their old widths: a gap beside a
+        /// widened list & a page pushed past the window's right edge.
+        func splitViewDidResizeSubviews(_ notification: Notification) {
+            guard let splitView else { return }
+            applyLayout(in: splitView)
+        }
+
         func splitView(_ splitView: NSSplitView,
                        canCollapseSubview subview: NSView) -> Bool {
             false

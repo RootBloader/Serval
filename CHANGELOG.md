@@ -11,6 +11,7 @@ What changes in each version of Serval, newest first.
 - Sound waits longer for a late packet on a network that delivers them out of order: 30 ms, up from about 10. Skipping one early leaves a gap.
 - Another device on the network can't end a stream with a forged disconnect message. Serval acted on any 12-byte one, whoever sent it. It now has to come from the PC's address & carry the stream's own IDs. A connection setup or control message that's recorded & sent again is refused too.
 - The protocol code is up to date with moonlight-common-c of 2026-12-27. That also limits a broken video frame to 32 MB of memory, where a run of bad packets could use any amount, & fixes races between threads when a stream starts, loses packets or ends.
+- Dragging the sidebar wider or narrower resizes the host list & the page with it. Both kept their old widths, so a wider sidebar had a gap beside the list & pushed the page past the window's right edge, until the window itself was resized.
 
 ## [1.13.1] - 2026-12-29
 
