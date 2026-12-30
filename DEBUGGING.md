@@ -459,6 +459,10 @@ launchd rejected an ad-hoc signed helper; rebuild with the team identity
 (`codesign -dvvv .../ServalWiFiFastlaneHelper` must show the team and
 `flags=0x10000(runtime)`).
 
+The helper runs only while Serval does. It logs "no Serval is connected;
+exiting" under category `fastlane-helper`, a second after the last connection
+closes & at least 11 seconds after it started.
+
 ## WIN, PREF, CTL, DIAG
 
 | Code | Condition | Emitted by | Scope |

@@ -56,6 +56,58 @@ private let terminationSignal: DispatchSourceSignal = {
     return source
 }()
 
+/// Exits the helper once no copy of Serval is connected.
+///
+/// Serval holds a connection for as long as it runs, so the helper goes shortly
+/// after Serval does. launchd starts it again for the next connection, from the
+/// app that's installed by then. A helper that stayed ran the code of a replaced
+/// or deleted Serval until the Mac restarted.
+private final class ClientCount: @unchecked Sendable {
+    /// Every property is touched on this queue, and the exit runs on it too, so
+    /// a connection either cancels the exit or arrives after it.
+    private let queue = DispatchQueue(label: "com.rootbloader.serval.WiFiFastlane.clients")
+    private var connected = 0
+    private var pendingExit: DispatchWorkItem?
+    /// launchd holds a job back if it exits within 10 seconds of starting, and
+    /// a stream's request would time out waiting for it.
+    private let earliestExit = DispatchTime.now() + 11
+
+    func opened() {
+        queue.sync {
+            connected += 1
+            pendingExit?.cancel()
+            pendingExit = nil
+        }
+    }
+
+    func closed() {
+        queue.sync {
+            connected -= 1
+            exitIfUnused()
+        }
+    }
+
+    /// At startup, for a launch that no client follows. Registering the helper
+    /// causes one.
+    func started() {
+        queue.sync { exitIfUnused() }
+    }
+
+    private func exitIfUnused() {
+        guard connected == 0 else { return }
+        pendingExit?.cancel()
+        let work = DispatchWorkItem {
+            log.notice("no Serval is connected; exiting")
+            exit(EXIT_SUCCESS)
+        }
+        pendingExit = work
+        // A second's grace: Serval replaces a connection that failed.
+        queue.asyncAfter(deadline: max(earliestExit, .now() + 1), execute: work)
+    }
+}
+
+private let clients = ClientCount()
+
 /// The object vended to each connection. It runs as root because launchd starts
 /// the daemon as root; that is the whole reason it exists.
 final class FastlaneService: NSObject, WiFiFastlaneProtocol {
@@ -89,7 +141,9 @@ final class ListenerDelegate: NSObject, NSXPCListenerDelegate {
         // stream. Restoring an already-up interface is harmless.
         newConnection.invalidationHandler = {
             _ = setAWDL(up: true)
+            clients.closed()
         }
+        clients.opened()
         newConnection.resume()
         return true
     }
@@ -104,5 +158,6 @@ _ = setAWDL(up: true)
 let listener = NSXPCListener(machServiceName: WiFiFastlane.machServiceName)
 listener.delegate = delegate
 listener.resume()
+clients.started()
 log.notice("WiFi Fastlane helper listening on \(WiFiFastlane.machServiceName, privacy: .public)")
 RunLoop.main.run()
