@@ -165,6 +165,14 @@ final class AppModel {
     @ObservationIgnored private weak var browserWindow: NSWindow?
     @ObservationIgnored private var browserFrameNeedsReset = false
 
+    /// The content width the window is animating to on its way back to the
+    /// browser, nil once it has stopped. The host page takes its final width
+    /// on the first step instead of being laid out again on every one.
+    @ObservationIgnored private(set) var browserResizeTargetWidth: CGFloat?
+    /// Tells the browser's split view that the window has stopped.
+    @ObservationIgnored var onBrowserResizeEnded: (() -> Void)?
+    @ObservationIgnored private var browserResizeGeneration = 0
+
     /// The last session's teardown, while it is still running. The next launch
     /// waits on this, and it is the only thing that does.
     ///
@@ -273,13 +281,25 @@ final class AppModel {
                 window.contentMinSize = animationFloor
                 window.minSize = window.frameRect(
                     forContentRect: NSRect(origin: .zero, size: animationFloor)).size
+                browserResizeTargetWidth = targetContent.width
+                browserResizeGeneration += 1
+                let generation = browserResizeGeneration
                 NSAnimationContext.runAnimationGroup { context in
                     context.duration = 0.36
                     context.allowsImplicitAnimation = true
                     window.animator().setFrame(restored, display: true)
                 } completionHandler: { [weak self, weak window] in
                     MainActor.assumeIsolated {
-                        guard let self, let window, self.activeStream == nil else { return }
+                        guard let self else { return }
+                        // Runs on every way out, so a stream started or a
+                        // window closed mid-animation can't leave the page held.
+                        defer {
+                            if generation == self.browserResizeGeneration {
+                                self.browserResizeTargetWidth = nil
+                                self.onBrowserResizeEnded?()
+                            }
+                        }
+                        guard let window, self.activeStream == nil else { return }
                         if window.frame != restored {
                             window.setFrame(restored, display: true)
                         }
@@ -1789,13 +1809,19 @@ final class AppModel {
         guard let stream = activeStream else { return }
         guard !stream.userRequestedEnd else { return }
         let ending = stream.host.id
-        // Cancel any in-flight poll and mark the host as Checking until teardown
-        // settles and a fresh post-stream probe answers.
+        // Cancel any in-flight poll; a fresh probe follows once teardown settles.
         if let existing = inFlightProbes.removeValue(forKey: ending) {
             existing.cancel()
         }
         probeGenerations[ending, default: 0] &+= 1
-        if !stream.isPlayingClip { record(.checking, for: ending) }
+        // A host whose video was arriving when the user stopped is online, so
+        // its row & controls stay up while that probe runs. Checking swapped
+        // them for a spinner card & rebuilt them when the reply landed, which
+        // stalled the closing resize for 21 to 33 ms. After a stream that
+        // dropped, stalled or never started, nothing is known: Checking.
+        let isAnswering = stream.phase.isStreaming && !stream.isInterrupted
+            && statuses[ending]?.serverInfo != nil
+        if !stream.isPlayingClip, !isAnswering { record(.checking, for: ending) }
 
         let teardown = stream.stop(stopHostSession: stopHostSession)
         activeStream = nil

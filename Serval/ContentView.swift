@@ -208,6 +208,11 @@ struct ContentView: View {
 /// delegate assigns both panes' frames directly so the left pane stays visible
 /// and strictly within `210...300` points across every window or fullscreen
 /// resize.
+///
+/// Each SwiftUI host sits inside a plain AppKit pane. The panes follow the
+/// window on every step; the hosts keep one size while a stream covers them
+/// and while the window animates back. With both laid out & measured on every
+/// step, a step cost 6.5 to 8 ms of main-thread time. It's 4 to 5.6 now.
 private struct PermanentHostSplitView: NSViewRepresentable {
     let model: AppModel
     let isActive: Bool
@@ -216,14 +221,26 @@ private struct PermanentHostSplitView: NSViewRepresentable {
         Coordinator(model: model)
     }
 
+    /// The split view fills what it is offered. Without this SwiftUI asks Auto
+    /// Layout for a fitting size, which solves every constraint in both panes
+    /// again on each step of a window resize.
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: HostSplitView,
+                      context: Context) -> CGSize? {
+        let fallback = HostBrowserLayout.defaultContentSize
+        let size = proposal.replacingUnspecifiedDimensions(by: fallback)
+        return CGSize(width: size.width.isFinite ? size.width : fallback.width,
+                      height: size.height.isFinite ? size.height : fallback.height)
+    }
+
     func makeNSView(context: Context) -> HostSplitView {
         let splitView = HostSplitView()
         splitView.isVertical = true
         splitView.dividerStyle = .thin
         splitView.coordinator = context.coordinator
         splitView.delegate = context.coordinator
-        splitView.addArrangedSubview(context.coordinator.hostList)
+        splitView.addArrangedSubview(context.coordinator.hostListPane)
         splitView.addArrangedSubview(context.coordinator.hostDetailSurface)
+        context.coordinator.splitView = splitView
         context.coordinator.browserIsActive = isActive
         splitView.browserIsActive = isActive
         context.coordinator.applyLayout(in: splitView)
@@ -350,12 +367,26 @@ private struct PermanentHostSplitView: NSViewRepresentable {
         }
     }
 
+    /// Top-left origin, so a host taller than its pane stays put at the top
+    /// and loses its bottom edge, whatever height the pane has.
+    @MainActor
+    final class HostListPane: NSView {
+        override var isFlipped: Bool { true }
+    }
+
+    @MainActor
+    final class HostDetailSurface: NSVisualEffectView {
+        override var isFlipped: Bool { true }
+    }
+
     @MainActor
     final class Coordinator: NSObject, NSSplitViewDelegate {
         private var model: AppModel
+        weak var splitView: HostSplitView?
+        let hostListPane = HostListPane()
         let hostList: NSHostingView<HostSidebar>
         let hostDetail: NSHostingView<HostDetailView>
-        let hostDetailSurface: NSVisualEffectView
+        let hostDetailSurface = HostDetailSurface()
         var browserIsActive = true
         private var sidebarWidth: CGFloat = HostBrowserLayout.preferredHostListWidth
 
@@ -363,8 +394,8 @@ private struct PermanentHostSplitView: NSViewRepresentable {
             self.model = model
             hostList = NSHostingView(rootView: HostSidebar(model: model))
             hostDetail = NSHostingView(rootView: HostDetailView(model: model))
-            hostDetailSurface = NSVisualEffectView()
             super.init()
+            observeResizeEnd()
 
             // The split view owns both panes' size. Letting either hosting view
             // publish its SwiftUI ideal size made the first layout widen an
@@ -379,8 +410,7 @@ private struct PermanentHostSplitView: NSViewRepresentable {
             hostDetailSurface.material = .sidebar
             hostDetailSurface.blendingMode = .behindWindow
             hostDetailSurface.state = .followsWindowActiveState
-            hostDetail.frame = hostDetailSurface.bounds
-            hostDetail.autoresizingMask = [.width, .height]
+            hostListPane.addSubview(hostList)
             hostDetailSurface.addSubview(hostDetail)
 
             // NSHostingView does not clip by default. These boundaries keep a
@@ -388,12 +418,21 @@ private struct PermanentHostSplitView: NSViewRepresentable {
             // beyond the split view while a frame is being restored.
             hostList.clipsToBounds = true
             hostDetail.clipsToBounds = true
+            hostListPane.clipsToBounds = true
             hostDetailSurface.clipsToBounds = true
+        }
+
+        private func observeResizeEnd() {
+            model.onBrowserResizeEnded = { [weak self] in
+                guard let self, let splitView = self.splitView else { return }
+                self.applyLayout(in: splitView)
+            }
         }
 
         func update(model: AppModel) {
             guard self.model !== model else { return }
             self.model = model
+            observeResizeEnd()
             hostList.rootView = HostSidebar(model: model)
             hostDetail.rootView = HostDetailView(model: model)
         }
@@ -432,15 +471,50 @@ private struct PermanentHostSplitView: NSViewRepresentable {
             let rightWidth = max(0, bounds.width - rightX)
             let leftFrame = NSRect(x: 0, y: 0, width: leftWidth, height: bounds.height)
             let rightFrame = NSRect(x: rightX, y: 0, width: rightWidth, height: bounds.height)
-            if hostList.frame != leftFrame {
-                hostList.frame = leftFrame
+            if hostListPane.frame != leftFrame {
+                hostListPane.frame = leftFrame
             }
             if hostDetailSurface.frame != rightFrame {
                 hostDetailSurface.frame = rightFrame
             }
-            if hostDetail.frame != hostDetailSurface.bounds {
-                hostDetail.frame = hostDetailSurface.bounds
+            let hosts = hostFrames(listPane: leftFrame.size, detailPane: rightFrame.size,
+                                   divider: divider,
+                                   tallest: splitView.window?.screen?.frame.height ?? 0)
+            if hostList.frame != hosts.list {
+                hostList.frame = hosts.list
             }
+            if hostDetail.frame != hosts.detail {
+                hostDetail.frame = hosts.detail
+            }
+        }
+
+        /// Where the two SwiftUI hosts go inside their panes.
+        ///
+        /// At rest, and while someone drags the window's edge, each fills its
+        /// pane. Under a stream they keep their width, and the first time the
+        /// window outgrows them they take the display's height in one go. On
+        /// the way back the page already has its final width, centered in a
+        /// pane that is still closing in, and only its position changes.
+        private func hostFrames(listPane: NSSize, detailPane: NSSize, divider: CGFloat,
+                                tallest: CGFloat) -> (list: NSRect, detail: NSRect) {
+            let filled = (list: NSRect(origin: .zero, size: listPane),
+                          detail: NSRect(origin: .zero, size: detailPane))
+            guard hostDetail.frame.width > 0, hostList.frame.width > 0 else { return filled }
+
+            if !browserIsActive {
+                let height = detailPane.height > hostDetail.frame.height
+                    ? max(detailPane.height, tallest) : hostDetail.frame.height
+                return (NSRect(x: 0, y: 0, width: hostList.frame.width, height: height),
+                        NSRect(x: 0, y: 0, width: hostDetail.frame.width, height: height))
+            }
+            if let target = model.browserResizeTargetWidth {
+                let width = target - listPane.width - divider
+                let height = max(detailPane.height, hostDetail.frame.height)
+                return (NSRect(x: 0, y: 0, width: listPane.width, height: height),
+                        NSRect(x: ((detailPane.width - width) / 2).rounded(), y: 0,
+                               width: width, height: height))
+            }
+            return filled
         }
 
         func splitView(_ splitView: NSSplitView,
