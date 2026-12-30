@@ -4,6 +4,8 @@ What changes in each version of Serval, newest first.
 
 ## [Unreleased]
 
+## [1.13.0] - 2026-12-29
+
 - Hosts show up as soon as they answer. Serval waited 5 seconds before listing a PC that has both IPv4 & IPv6, & one PC that was asleep or had no IPv6 address kept every other PC off the list for as long as it was there. Each PC is now listed by itself, usually in under a second.
 - The host list follows the network while it's open. A PC that shuts down, goes to sleep or changes its name or address is updated without reopening the window, & one that announces itself before Caracal has finished starting is listed when it's ready.
 - A host's addresses follow what the PC has now. Turning IPv6 off on the router left the old IPv6 address on the host's page for good, & a new address from the router was filed beside the old one instead of replacing it.
