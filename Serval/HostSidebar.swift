@@ -131,10 +131,8 @@ private struct HostRow: View {
         return address
     }
 
-    /// The status colors don't show up on gold. The second line still says it.
     private var dotColor: Color {
-        if isOnGold { return .servalOnGold }
-        return isDiscoverable && status == .unpaired ? .secondary : status.indicator.dotColor
+        isDiscoverable && status == .unpaired ? .secondary : status.indicator.dotColor
     }
 
     var body: some View {
@@ -142,6 +140,14 @@ private struct HostRow: View {
             Circle()
                 .fill(dotColor)
                 .frame(width: 8, height: 8)
+                // The status colors are made for dark panels: green on gold is
+                // 1.03 to 1. A dark disc under the dot keeps its color readable
+                // on the selected row without moving the text.
+                .background {
+                    if isOnGold {
+                        Circle().fill(.servalOnGold).padding(-3)
+                    }
+                }
             VStack(alignment: .leading, spacing: 1) {
                 Text(host.name)
                     .font(.system(size: 13, weight: .medium))

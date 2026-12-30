@@ -4,7 +4,7 @@ What changes in each version of Serval, newest first.
 
 ## [Unreleased]
 
-- Serval has a new look, Serval Black: graphite with gold. The app icon is a closer crop of the cat, drawn in gold. Buttons, switches & selections are gold instead of orange.
+- Serval has a new look, Serval Black: graphite with gold. The app icon is a closer crop of the cat, drawn in gold. Buttons, switches & selections are gold instead of orange. The selected host keeps its status color, on a small dark disc.
 - Warnings no longer look like ordinary controls. They were orange beside an orange accent, & are now coral. Errors are pink-red, & progress is blue.
 - The connecting picture is redrawn as three layers of soft, coat-like spots. They turn slowly in opposite directions while long waves pass through them, at one steady speed. Each connection step speeds the whole picture up for about a second, & steps that arrive together don't add up. The spots are laid out differently for every stream. Reduce Motion still holds the picture still.
 - The window moves more evenly as a stream opens & closes. Ending a stream no longer swaps the host page for a Checking card & back while the window shrinks, & the page is no longer laid out again on every step of the resize. On a fanless Apple silicon laptop with a 240 Hz display, the longest stall in a close went from about 24 ms to 17, & each step of an open takes 40% less main-thread time.
