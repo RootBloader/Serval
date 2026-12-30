@@ -125,6 +125,8 @@ struct ContentView: View {
             ToolbarItem(id: "serval.primary-action", placement: .primaryAction) {
                 primaryToolbarButton
             }
+            // The button has glass of its own, so it can change width by itself.
+            .sharedBackgroundVisibility(.hidden)
         }
         // The non-opaque AppKit window has no implicit toolbar fill. Give the
         // browser title bar its own material, then remove that material while
@@ -173,27 +175,13 @@ struct ContentView: View {
 
     private var primaryToolbarButton: some View {
         let stream = model.activeStream
-        let isStreaming = stream != nil
-        return Button(role: isStreaming ? .destructive : nil) {
+        return PrimaryToolbarButton(isStreaming: stream != nil) {
             if let stream {
                 model.endStream(stopHostSession: !stream.phase.isEnded)
             } else {
                 model.addHostPresented = true
             }
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: isStreaming ? "stop.fill" : "key.radiowaves.forward")
-                    .contentTransition(.symbolEffect(.replace))
-                Text(isStreaming ? "End Stream" : "Pair")
-                    .contentTransition(.opacity)
-            }
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 8)
         }
-        .accessibilityLabel(isStreaming ? "End Stream" : "Pair")
-        .help(isStreaming ? "End the stream and go back to the host page"
-                          : "Pair with a host")
-        .animation(.easeInOut(duration: 0.24), value: isStreaming)
     }
 }
 
