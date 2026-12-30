@@ -85,14 +85,10 @@ final class StreamDiagnostics {
 
     /// Keeps the newest ``sessionsKept`` session logs and deletes the rest.
     ///
-    /// Run at launch and again as each stream opens its log, so a surplus left
+    /// Run at launch and again after each stream opens its log, so a surplus left
     /// by a crash is collected either way. The app log is not swept here; it is
     /// truncated on every launch.
-    ///
-    /// - Parameter keeping: how many to leave behind. The stream-open path
-    ///   passes one fewer than ``sessionsKept``, because it sweeps *before*
-    ///   creating its own file and the new one has to fit inside the budget.
-    static func cleanUpOldFiles(keeping: Int = sessionsKept) {
+    nonisolated static func cleanUpOldFiles() {
         guard let files = try? FileManager.default.contentsOfDirectory(
             at: ServalLog.directory, includingPropertiesForKeys: nil) else { return }
         let sessions = files
@@ -105,7 +101,7 @@ final class StreamDiagnostics {
                 return (url, epoch)
             }
             .sorted { $0.1 > $1.1 }
-        for (url, _) in sessions.dropFirst(max(0, keeping)) {
+        for (url, _) in sessions.dropFirst(sessionsKept) {
             try? FileManager.default.removeItem(at: url)
         }
     }
@@ -172,8 +168,6 @@ final class StreamDiagnostics {
     var sampleCount: Int { fps.count }
 
     init(hostName: String, settings: StreamSettings, scope: String, profiling: Bool) {
-        // Reserve one slot for the new session file.
-        Self.cleanUpOldFiles(keeping: Self.sessionsKept - 1)
         try? FileManager.default.createDirectory(at: ServalLog.directory, withIntermediateDirectories: true)
         let started = Date()
         // Two attempts inside one second (a connect that fails at once, then
@@ -199,6 +193,9 @@ final class StreamDiagnostics {
                               "Could not create \(name); this stream's lines go to serval.log")
         }
         self.streamLog = streamLog
+        // Off the main thread, which is about to animate the window. The new file
+        // exists by now & is the newest, so the sweep counts it & keeps it.
+        Task.detached(priority: .utility) { Self.cleanUpOldFiles() }
 
         // Gated on Advanced Profiling: the stall probe and the per-second tape,
         // the measurable-cost half.

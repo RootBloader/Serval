@@ -5,7 +5,7 @@ import SwiftUI
 /// Every color with a meaning comes from here. The accent is `gold`, stored in
 /// `AccentColor.colorset` so that system controls pick it up, & the app icon
 /// repeats `gold` & `ground`. Change them together.
-enum ServalPalette {
+nonisolated enum ServalPalette {
     // The icon & the connecting backdrop. `ground` sits behind white text, so it
     // stays dark.
     static let ground: UInt32 = 0x0D0D10

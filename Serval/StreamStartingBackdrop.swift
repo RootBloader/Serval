@@ -2,6 +2,7 @@ import AppKit
 import Metal
 import QuartzCore
 import SwiftUI
+import Synchronization
 
 /// The initial stream connection's full-window picture. SwiftUI owns the
 /// entrance and exit opacity; Metal owns only the pixels inside it, so a phase
@@ -39,57 +40,41 @@ private struct StreamStartingMetalView: NSViewRepresentable {
     }
 }
 
-/// Draws the picture into its own `CAMetalLayer`, from its own layout pass.
+/// Shows the picture in its own `CAMetalLayer`. ``StreamStartingBackdropLoop``
+/// draws it, on a thread of its own.
 ///
-/// The window's opening aspect animation is the hard case, and an `MTKView`
-/// handled all three parts of it badly. AppKit hands this view a new size on
-/// every frame of that animation, 22 of them in 360 ms on a 60 Hz display, and
-/// a 30 Hz `MTKView` answered about half of them; between two draws the
-/// compositor stretched the last drawable across the new bounds, which is the
-/// wobble at the window edge. `autoResizeDrawable` then allocated a fresh set
-/// of drawable textures for every one of those 22 sizes. And the picture was
-/// presented on the GPU's own schedule rather than with the bounds change that
-/// asked for it, so it arrived a frame late.
+/// The window's opening animation changes this view's bounds 70 times in 360 ms
+/// on a 240 Hz display, & all of it runs on the main thread. This view used to
+/// draw from `layout()`, once per step, & `nextDrawable()` waits when the GPU or
+/// the window server is busy, for up to a second. One open in a trace spent
+/// 119 ms of the resize in that wait, which is the window standing still. So the
+/// main thread only hands over the window's shape here, & never touches a
+/// drawable.
 ///
-/// So: one drawable size for the life of the view, the window's aspect handed
-/// to the shader instead, a draw inside the layout pass that changed the
-/// bounds, and `presentsWithTransaction` to commit the two together.
+/// There's one drawable size for the life of the view. Resizing the drawable
+/// with the window would allocate a new set of textures on every step.
 private final class StreamStartingBackdropView: NSView {
     private static let pixelFormat = MTLPixelFormat.bgra8Unorm_srgb
 
     private let device: any MTLDevice
-    private let renderer: StreamStartingBackdropRenderer
-    private var motionLink: CADisplayLink?
-    /// Set by a draw from ``layout()``, cleared by the display link. A window
-    /// animation drives layout on every frame it changes the bounds, and that
-    /// draw already carries the newest time as well as the newest size, so the
-    /// link's own picture for that frame would only be overwritten.
-    private var didDrawInLayout = false
-    private var isStopped = false
+    private let loop: StreamStartingBackdropLoop
+    private var hasStarted = false
 
     var stage: String {
         didSet {
             guard stage != oldValue, !reduceMotion else { return }
-            renderer.step()
+            loop.step()
         }
     }
 
     var reduceMotion: Bool {
-        didSet {
-            guard reduceMotion != oldValue else { return }
-            updateMotionLink()
-            render()
-        }
+        didSet { loop.setFrozen(reduceMotion) }
     }
 
     init?(stage: String, reduceMotion: Bool) {
-        guard let device = MTLCreateSystemDefaultDevice(),
-              let renderer = StreamStartingBackdropRenderer(
-                  device: device, drawableFormat: Self.pixelFormat) else {
-            return nil
-        }
+        guard let device = MTLCreateSystemDefaultDevice() else { return nil }
         self.device = device
-        self.renderer = renderer
+        self.loop = StreamStartingBackdropLoop(frozen: reduceMotion)
         self.stage = stage
         self.reduceMotion = reduceMotion
         super.init(frame: .zero)
@@ -111,11 +96,10 @@ private final class StreamStartingBackdropView: NSView {
         layer.pixelFormat = Self.pixelFormat
         layer.framebufferOnly = true
         layer.isOpaque = true
-        // A presented drawable is committed by whichever transaction is open
-        // when `present()` is called rather than by the GPU when it finishes.
-        // Drawing from `layout()` therefore puts the new pixels in the same
-        // transaction as the bounds change that asked for them.
-        layer.presentsWithTransaction = true
+        // What shows until the first frame arrives, a few frames into the fade.
+        let ground = ServalPalette.rgb(ServalPalette.ground)
+        layer.backgroundColor = CGColor(srgbRed: CGFloat(ground.x), green: CGFloat(ground.y),
+                                        blue: CGFloat(ground.z), alpha: 1)
         return layer
     }
 
@@ -123,63 +107,31 @@ private final class StreamStartingBackdropView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        updateMotionLink()
         updateDrawableSize()
-        render()
+        updateAspect()
+        guard window != nil, !hasStarted, let metalLayer else { return }
+        hasStarted = true
+        loop.start(drawingInto: metalLayer)
     }
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         updateDrawableSize()
-        render()
     }
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
-        // The bounds are what the shader draws the field's proportions for, so
-        // every step of the window animation has to reach `layout()`.
-        needsLayout = true
+        updateAspect()
     }
 
-    override func layout() {
-        super.layout()
-        updateDrawableSize()
-        render()
-        didDrawInLayout = true
-    }
-
-    /// Ends the animation before SwiftUI releases the view. A display link
-    /// retains its target, so without this the view outlives its own removal.
+    /// Ends the drawing thread before SwiftUI releases the view.
     func stop() {
-        isStopped = true
-        motionLink?.invalidate()
-        motionLink = nil
+        loop.stop()
     }
 
-    private func updateMotionLink() {
-        guard window != nil, !reduceMotion, !isStopped else {
-            motionLink?.invalidate()
-            motionLink = nil
-            return
-        }
-        guard motionLink == nil else { return }
-        let link = displayLink(target: self, selector: #selector(drawFromMotionLink))
-        // 60 is smooth for this motion and half the work of a 120 Hz panel's
-        // native rate. A resize is not paced by this: those draws come from
-        // `layout()`, one per bounds change, however fast AppKit makes them.
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60,
-                                                        preferred: 60)
-        // Common mode, so a resize or a tracking loop cannot stop the motion.
-        link.add(to: .main, forMode: .common)
-        motionLink = link
-    }
-
-    @objc private func drawFromMotionLink(_ link: CADisplayLink) {
-        guard !didDrawInLayout else {
-            didDrawInLayout = false
-            return
-        }
-        render()
+    private func updateAspect() {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        loop.setAspect(Float(bounds.width / bounds.height))
     }
 
     /// One drawable for the life of the view, sized to the whole display in
@@ -207,12 +159,104 @@ private final class StreamStartingBackdropView: NSView {
               layer.drawableSize != pixels else { return }
         layer.drawableSize = pixels
     }
+}
 
-    private func render() {
-        guard !isStopped, let layer = metalLayer,
-              bounds.width > 0, bounds.height > 0 else { return }
-        renderer.render(into: layer,
-                        aspect: Float(bounds.width / bounds.height),
-                        frozen: reduceMotion)
+/// Draws the picture from a `CAMetalDisplayLink` on its own thread.
+///
+/// The display link calls back with a drawable that's ready to use, so nothing
+/// waits for one. The main thread leaves the window's shape, the connection
+/// steps & Reduce Motion behind a lock, & the next frame picks them up. Building
+/// the pipelines happens here too, rather than in the click that starts a
+/// stream.
+nonisolated private final class StreamStartingBackdropLoop: NSObject,
+    CAMetalDisplayLinkDelegate, @unchecked Sendable {
+    private struct Input {
+        var aspect: Float = 0
+        var isFrozen: Bool
+        var steps = 0
+        var isStopped = false
+    }
+
+    /// 60 is smooth for this motion & a quarter of the work of a 240 Hz display.
+    private static let steadyRate = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+    /// While the window changes shape, every frame the display can show. Between
+    /// two frames the compositor stretches the last picture to the new bounds.
+    private static let resizeRate = CAFrameRateRange(minimum: 60, maximum: 240, preferred: 240)
+
+    private let input: Mutex<Input>
+
+    // Only the drawing thread touches these.
+    private var renderer: StreamStartingBackdropRenderer?
+    private var drawnAspect: Float = 0
+    private var hasDrawnFrozen = false
+    private var aspectChangedAt: CFTimeInterval = 0
+    private var isAtResizeRate = false
+
+    init(frozen: Bool) {
+        input = Mutex(Input(isFrozen: frozen))
+    }
+
+    func setAspect(_ aspect: Float) { input.withLock { $0.aspect = aspect } }
+    func setFrozen(_ frozen: Bool) { input.withLock { $0.isFrozen = frozen } }
+    func step() { input.withLock { $0.steps += 1 } }
+    /// The thread sees this within a quarter of a second & ends.
+    func stop() { input.withLock { $0.isStopped = true } }
+
+    private var isStopped: Bool { input.withLock { $0.isStopped } }
+
+    func start(drawingInto layer: CAMetalLayer) {
+        // `CAMetalLayer` isn't marked Sendable. The main thread sets it up
+        // before this & changes only its size & scale afterward, which Core
+        // Animation allows from any thread.
+        nonisolated(unsafe) let layer = layer
+        let thread = Thread { [self] in draw(into: layer) }
+        thread.name = "Starting Stream Backdrop"
+        thread.qualityOfService = .userInteractive
+        thread.start()
+    }
+
+    private func draw(into layer: CAMetalLayer) {
+        guard let device = layer.device,
+              let renderer = StreamStartingBackdropRenderer(
+                  device: device, drawableFormat: layer.pixelFormat) else { return }
+        self.renderer = renderer
+
+        let link = CAMetalDisplayLink(metalLayer: layer)
+        link.preferredFrameRateRange = Self.steadyRate
+        link.delegate = self
+        link.add(to: .current, forMode: .default)
+        // The timeout is for a window that's minimized or covered. Its display
+        // link goes quiet, & nothing else would wake this thread to stop.
+        while !isStopped {
+            autoreleasepool {
+                _ = RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.25))
+            }
+        }
+        link.invalidate()
+    }
+
+    func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
+        let now = input.withLock { input in
+            defer { input.steps = 0 }
+            return input
+        }
+        guard let renderer, !now.isStopped, now.aspect > 0 else { return }
+
+        let time = CACurrentMediaTime()
+        if now.aspect != drawnAspect {
+            aspectChangedAt = time
+        } else if now.isFrozen, hasDrawnFrozen {
+            return
+        }
+        let isResizing = time - aspectChangedAt < 0.1
+        if isResizing != isAtResizeRate {
+            isAtResizeRate = isResizing
+            link.preferredFrameRateRange = isResizing ? Self.resizeRate : Self.steadyRate
+        }
+
+        for _ in 0 ..< now.steps { renderer.step() }
+        renderer.render(into: update.drawable, aspect: now.aspect, frozen: now.isFrozen)
+        drawnAspect = now.aspect
+        hasDrawnFrozen = now.isFrozen
     }
 }

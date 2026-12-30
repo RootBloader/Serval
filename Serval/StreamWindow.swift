@@ -2510,6 +2510,12 @@ private struct StreamStatusCard: View {
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(.white)
                 .multilineTextAlignment(.center)
+                // A new view for new words, so each is drawn once & Core
+                // Animation fades them. Text that changes in place is drawn
+                // again on every frame of the fade, on the main thread, & a
+                // connect goes through up to ten stages in a third of a second.
+                .id(status.title)
+                .transition(.opacity)
             if let detail = status.detail {
                 Text(detail)
                     .font(.system(size: 12))

@@ -9,7 +9,7 @@ import simd
 /// ``BackdropClock`` drives all of it. Each connection step speeds that clock up
 /// for a moment, so the picture stirs when something happens. Every stream lays
 /// its spots out differently; the colors come from ``ServalPalette``.
-final class StreamStartingBackdropRenderer {
+nonisolated final class StreamStartingBackdropRenderer {
     // MARK: Uniform layouts
     //
     // These mirror the structs in StreamStartingBackdrop.metal field for field.
@@ -108,32 +108,19 @@ final class StreamStartingBackdropRenderer {
 
     // MARK: Drawing
 
-    /// Draws one frame and hands it to Core Animation inside the caller's
-    /// transaction. Called on the main thread, from a layout pass or from the
-    /// display link.
+    /// Draws one frame & presents it. Called on the backdrop's own thread.
     ///
     /// `aspect` is the window's shape, not the drawable's. The drawable is a
     /// fixed size for the life of the view and the compositor scales it into
     /// whatever bounds the window animation has reached, so the shader has to
     /// be told the proportions to draw for.
-    func render(into layer: CAMetalLayer, aspect: Float, frozen: Bool) {
-        let size = layer.drawableSize
-        guard size.width >= 1, size.height >= 1,
-              let drawable = layer.nextDrawable(),
-              let commandBuffer = commandQueue.makeCommandBuffer() else {
-            return
-        }
+    func render(into drawable: any CAMetalDrawable, aspect: Float, frozen: Bool) {
+        guard let commandBuffer = commandQueue.makeCommandBuffer() else { return }
         commandBuffer.label = "Starting Stream Backdrop"
-
         draw(into: drawable.texture, commandBuffer: commandBuffer, aspect: aspect,
              elapsed: elapsed, frozen: frozen)
-
+        commandBuffer.present(drawable)
         commandBuffer.commit()
-        // `presentsWithTransaction` moves the present off the command buffer:
-        // wait for the GPU work to be scheduled, about a tenth of a
-        // millisecond, then hand the drawable to the open transaction.
-        commandBuffer.waitUntilScheduled()
-        drawable.present()
     }
 
     /// Draws the picture for one moment. Reduce Motion holds the first one.
@@ -193,7 +180,7 @@ final class StreamStartingBackdropRenderer {
 
 // MARK: - Layout
 
-private extension StreamStartingBackdropRenderer {
+nonisolated private extension StreamStartingBackdropRenderer {
     /// A sheet of spots that turns as one piece.
     struct Layer {
         private var spots: [Spot]
@@ -290,7 +277,7 @@ private extension StreamStartingBackdropRenderer {
 
 // MARK: - Color
 
-private enum ServalOklab {
+nonisolated private enum ServalOklab {
     /// An sRGB hex value as Oklab, Bjorn Ottosson's matrices.
     static func lab(_ hex: UInt32) -> SIMD3<Float> {
         func linear(_ c: Float) -> Float {
