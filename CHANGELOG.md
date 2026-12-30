@@ -7,6 +7,7 @@ What changes in each version of Serval, newest first.
 - The Crate drive unmounts when Serval quits, crashes or is force quit. It stayed mounted & empty, because macOS refuses to let a sandboxed app unmount a drive like this one. The drive now shuts itself down when it loses its connection to Serval. One left by an older version goes at the next restart.
 - The WiFi FastLane helper exits within seconds of Serval closing, & macOS starts it again for the next launch. It used to run until the Mac restarted, even after Serval was replaced or deleted. Restart once after this update to end the old one.
 - Settings > Extensions says when macOS is using the Crate drive from another copy of Serval, & where that copy is. An old copy could stop the drive from mounting, & Settings still said it was ready.
+- The Code link is gone from the host's page. It opened Settings > Licenses, which still has the source code & licenses for Serval & Caracal.
 
 ## [1.13.2] - 2026-12-30
 

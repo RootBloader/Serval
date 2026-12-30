@@ -70,10 +70,6 @@ struct HostDetailView: View {
                             openExtensions: {
                                 SettingsNavigation.shared.requestedTab = .extensions
                                 openSettings()
-                            },
-                            openLicenses: {
-                                SettingsNavigation.shared.requestedTab = .acknowledgements
-                                openSettings()
                             })
 
                         // Stacked, so the card on its way out doesn't push
@@ -223,7 +219,6 @@ private struct HostHero: View {
     let connect: () -> Void
     let chooseSymbol: (String?) -> Void
     let openExtensions: () -> Void
-    let openLicenses: () -> Void
 
     @State private var symbolPickerPresented = false
     @State private var pendingSymbol: String?
@@ -310,19 +305,12 @@ private struct HostHero: View {
                     }
                 }
 
-                HStack(spacing: 10) {
-                    Label(endpoint, systemImage: "network")
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help(endpoint)
-                    Button("Code", systemImage: "chevron.left.forwardslash.chevron.right", action: openLicenses)
-                        .buttonStyle(.link)
-                        .fixedSize()
-                        .help("Open source code and licenses in Settings")
-                        .accessibilityLabel("Caracal source code and licenses")
-                }
-                .font(.system(size: 12))
+                Label(endpoint, systemImage: "network")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(endpoint)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .layoutPriority(1)
