@@ -106,6 +106,7 @@ final class CrateDriveVolume: FSVolume, FSVolume.Handler, FSVolume.ReadWriteHand
     func mount(options: FSTaskOptions, replyHandler reply: @escaping @Sendable ((any Error)?) -> Void) {
         ExtensionLog.say("mounted \(options.taskOptions)")
         reply(nil)
+        CrateDriveLink.exitWithServal()
     }
 
     func unmount(replyHandler reply: @escaping @Sendable () -> Void) {

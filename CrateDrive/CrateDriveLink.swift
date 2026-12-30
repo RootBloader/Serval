@@ -2,7 +2,8 @@ import Foundation
 
 /// The drive's end of the connection to Serval.
 ///
-/// One short-lived connection per request. A Unix socket connects in
+/// One short-lived connection per request, and one that stays open to notice
+/// Serval ending (``exitWithServal()``). A Unix socket connects in
 /// microseconds, and a connection that carries exactly one request cannot be
 /// left half-read by a timeout or confused by two readers, which is worth more
 /// here than the handful of syscalls it costs.
@@ -79,6 +80,62 @@ enum CrateDriveLink {
             return .failure(POSIXError(.EIO))
         }
         return .success(Int(count))
+    }
+
+    /// Ends this process when Serval ends, which unmounts the drive.
+    ///
+    /// macOS unmounts a drive whose extension has exited. Serval can't unmount
+    /// it: the sandbox refuses it the right (`system.volume.network.unmount`),
+    /// forced or not. The kernel closes the connection however Serval ends, so
+    /// this covers a crash and a force quit as well as a quit.
+    static func exitWithServal() { _ = watcher }
+
+    /// One per process, however often the drive is mounted.
+    private static let watcher: Void = {
+        let thread = Thread { watch() }
+        thread.name = "Serval watch"
+        thread.start()
+    }()
+
+    private static func watch() {
+        guard CrateDriveWire.socketPath != nil else {
+            ExtensionLog.say("watch: no socket path; the drive stays when Serval quits")
+            return
+        }
+        var request = Data()
+        CrateDriveWire.append(CrateDriveWire.magic, to: &request)
+        request.append(CrateDriveWire.watchOperation)
+        var unreachable = 0
+        var refused = 0
+        while unreachable < 5, refused < 5 {
+            // No receive timeout: the wait below lasts as long as Serval does.
+            if let fd = connect(receiveTimeout: 0) {
+                if CrateDriveWire.send(fd, request),
+                   CrateDriveWire.receiveInteger(fd, as: UInt8.self) == CrateDriveWire.ok {
+                    // Serval sends nothing more, so this returns when it closes.
+                    _ = CrateDriveWire.receiveInteger(fd, as: UInt8.self)
+                    leave("Serval closed the connection")
+                }
+                close(fd)
+                refused += 1
+            } else {
+                unreachable += 1
+            }
+            usleep(200_000)
+        }
+        guard refused < 5 else {
+            ExtensionLog.say("watch: this Serval doesn't answer it; the drive stays when Serval quits")
+            return
+        }
+        leave("Serval can't be reached")
+    }
+
+    private static func leave(_ reason: String) -> Never {
+        ExtensionLog.say("\(reason); exiting so macOS unmounts the drive")
+        ExtensionLog.flush()
+        // Not `exit`: FSKit's threads are still running, and the exit handlers
+        // would tear down what they use.
+        _exit(EXIT_SUCCESS)
     }
 
     private static func connect(receiveTimeout: Int) -> Int32? {

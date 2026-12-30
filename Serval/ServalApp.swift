@@ -193,10 +193,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         showMainWindow()
 
-        // The Crate drive: its socket, and the cleanup of anything an earlier
-        // run left behind, which after a force quit is a stale socket file and
-        // possibly a drive still mounted from an older build. Nothing is
-        // mounted here; the first stream does that.
+        // The Crate drive's socket, replacing the file a force quit leaves.
+        // Nothing is mounted here; the first stream does that.
         CrateDrive.shared.launch()
         // Wakes the WiFi FastLane helper now, so launchd has it running before
         // the first Wi-Fi stream asks it for the radio. Started on demand by
@@ -376,8 +374,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// still running. Nil the rest of the time.
     static var pendingTeardown: (() -> Task<Void, Never>?)?
 
-    /// Unmounts the Crate drive and removes its socket. A force quit skips
-    /// this, and the next launch does the same cleanup instead.
+    /// Closes the Crate drive's connection and removes its socket. The drive
+    /// unmounts when the connection closes, which a force quit does too.
     func applicationWillTerminate(_ notification: Notification) {
         CrateDrive.shared.shutdown()
     }

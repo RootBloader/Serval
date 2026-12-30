@@ -415,6 +415,9 @@ outcome and time.
   authorized"` has meant FSKit launched a stray copy of the extension, such as
   one inside an old `.xcarchive`; `log show --predicate 'process ==
   "fskit_agent"'` shows the path it tried.
+- `CRT-001` "won't unmount": a drive mounted by 1.13.2 or older. Newer ones end
+  with Serval & log "exiting so macOS unmounts the drive" to
+  `~/Library/Containers/com.rootbloader.serval.CrateFS/Data/tmp/crate-drive.log`.
 
 ## CORE
 

@@ -4,6 +4,8 @@ What changes in each version of Serval, newest first.
 
 ## [Unreleased]
 
+- The Crate drive unmounts when Serval quits, crashes or is force quit. It stayed mounted & empty, because macOS refuses to let a sandboxed app unmount a drive like this one. The drive now shuts itself down when it loses its connection to Serval. One left by an older version goes at the next restart.
+
 ## [1.13.2] - 2026-12-30
 
 - A click made while the mouse is moving fast lands where the button went down. Movement from after the press could be added to the movement before it, which put the pointer past the target by the time the click arrived.

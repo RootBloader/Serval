@@ -5,8 +5,9 @@ import MoonlightCore
 ///
 /// ### What it serves
 ///
-/// Two requests from the drive extension, described in ``CrateDriveWire``:
-/// the list of copies on offer, and the bytes of one entry. The list is kept
+/// Three requests from the drive extension, described in ``CrateDriveWire``:
+/// the list of copies on offer, the bytes of one entry, and a connection to hold
+/// open so the drive can tell when Serval has ended. The list is kept
 /// here, in memory, and nowhere else. Bytes come from the PC through the
 /// stream's ``CrateTransfer`` and a ``CrateReadAhead`` per file, so Finder's
 /// copy reads ahead of itself without anything touching the disk.
@@ -21,8 +22,8 @@ import MoonlightCore
 ///
 /// ### Left behind by a force quit
 ///
-/// Only the socket file, and ``start()`` removes it before binding. The drive
-/// finds nobody listening in the meantime and shows itself empty.
+/// Only the socket file, and ``start()`` removes it before binding. The drive's
+/// open connection closes with the process, and the drive unmounts.
 nonisolated final class CrateDriveServer: @unchecked Sendable {
     /// One copy on offer, with the transfer behind each of its entries.
     struct Offered: Sendable {
@@ -48,6 +49,9 @@ nonisolated final class CrateDriveServer: @unchecked Sendable {
     private var socketPath: String?
     private var warnedAboutForeignDrive = false
     private var foreignDriveSeen = false
+    /// The connection the mounted drive holds open, or -1. The drive's extension
+    /// exits when it closes, and macOS then unmounts the drive.
+    private var watcher: Int32 = -1
 
     private let queue = DispatchQueue(label: "com.rootbloader.serval.crate-drive",
                                       qos: .userInitiated, attributes: .concurrent)
@@ -122,7 +126,8 @@ nonisolated final class CrateDriveServer: @unchecked Sendable {
         return true
     }
 
-    /// Stops listening and removes the socket file. Called at quit.
+    /// Stops listening, removes the socket file and lets the drive go. Called
+    /// at quit.
     func stop() {
         let (fd, path) = lock.withLock { () -> (Int32, String?) in
             defer { listener = -1; socketPath = nil }
@@ -131,6 +136,20 @@ nonisolated final class CrateDriveServer: @unchecked Sendable {
         if fd >= 0 { close(fd) }
         if let path { unlink(path) }
         clear()
+        releaseDrive()
+    }
+
+    /// Unmounts the drive by closing the connection it holds open. False if no
+    /// drive holds one; a drive from Serval 1.13.2 or older never does.
+    @discardableResult
+    func releaseDrive() -> Bool {
+        let fd = lock.withLock { () -> Int32 in
+            defer { watcher = -1 }
+            return watcher
+        }
+        guard fd >= 0 else { return false }
+        close(fd)
+        return true
     }
 
     private func acceptLoop(_ fd: Int32) {
@@ -265,9 +284,28 @@ nonisolated final class CrateDriveServer: @unchecked Sendable {
             close(fd)
         case CrateDriveWire.readOperation:
             answerRead(fd)
+        case CrateDriveWire.watchOperation:
+            answerWatch(fd)
         default:
             close(fd)
         }
+    }
+
+    /// Keeps the connection. Answered before it's stored, so nothing writes to
+    /// it once ``stop()`` can close it.
+    private func answerWatch(_ fd: Int32) {
+        guard CrateDriveWire.send(fd, Data([CrateDriveWire.ok])) else {
+            close(fd)
+            return
+        }
+        // Closed if Serval is already quitting. Otherwise this drive replaces
+        // the last one, whose connection is over.
+        let finished = lock.withLock { () -> Int32 in
+            guard listener >= 0 else { return fd }
+            defer { watcher = fd }
+            return watcher
+        }
+        if finished >= 0 { close(finished) }
     }
 
     private func answerList(_ fd: Int32) {

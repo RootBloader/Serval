@@ -8,19 +8,19 @@ import Foundation
 /// files the PC has on its clipboard. Serval knows what those files are and
 /// how to reach the PC; the extension knows how to look like a filesystem.
 /// Neither stores anything: the list of files lives in Serval's memory and the
-/// extension mirrors it only while it can reach Serval, so a Serval that quits
-/// or is force-quit leaves an empty drive behind rather than a folder of files
-/// nobody can read.
+/// extension mirrors it only while it can reach Serval.
 ///
 /// ### The connection
 ///
 /// A Unix socket in the shared app-group container, one connection per request.
-/// Two requests, each answered and then closed:
+/// A list or a read is answered and then closed. A watch stays open for as long
+/// as Serval runs, and the drive goes away when it closes:
 ///
 /// | Request | Carries | Answer |
 /// | --- | --- | --- |
 /// | list | the generation the drive already has | "unchanged", or the whole list as JSON |
 /// | read | copy folder, entry index, offset, length | the bytes, or an errno |
+/// | watch | nothing | ``ok``, then nothing until Serval ends |
 ///
 /// Every request starts with ``magic``. A drive left mounted by an older build
 /// sends a different one, and Serval answers by remounting rather than guessing
@@ -31,13 +31,16 @@ nonisolated enum CrateDriveWire {
 
     static let listOperation: UInt8 = 1
     static let readOperation: UInt8 = 2
+    /// Serval 1.13.2 and older close this one without an answer.
+    static let watchOperation: UInt8 = 3
 
     /// List answers.
     static let unchanged: UInt8 = 0
     static let manifest: UInt8 = 1
 
-    /// The one byte a read answers with before its bytes. Zero is success;
-    /// anything else is an errno the drive hands to the kernel.
+    /// The one byte a read answers with before its bytes, and all a watch
+    /// answers with. Zero is success; anything else is an errno the drive hands
+    /// to the kernel.
     static let ok: UInt8 = 0
 
     /// Bigger than any read the kernel issues, and the most one request moves.

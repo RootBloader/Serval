@@ -71,9 +71,9 @@ final class CrateDriveNode: FSItem, @unchecked Sendable {
 /// The root lists one folder per copy Serval is offering, and nothing else.
 /// Every time the root is listed, and every time a name is looked up there that
 /// is not already known, the tree asks Serval for its list, and if Serval
-/// cannot be reached the root becomes empty. A Serval that quit, crashed, or was
-/// force-quit therefore leaves a drive with nothing in it, not a folder of
-/// files whose reads would all fail.
+/// cannot be reached the root becomes empty, not a folder of files whose reads
+/// would all fail. The drive itself goes a moment later
+/// (``CrateDriveLink/exitWithServal()``).
 ///
 /// Asking is cheap. The request names the generation the tree already has, and
 /// Serval answers "unchanged" in a few bytes unless something was copied.

@@ -1,5 +1,4 @@
 import AppKit
-import DiskArbitration
 import FSKit
 import Foundation
 import MoonlightCore
@@ -23,14 +22,16 @@ import MoonlightCore
 /// placeholders on disk that outlived the stream and blocked later copies with
 /// the same names.
 ///
-/// ### Nothing survives a force quit
+/// ### Nothing survives Serval
 ///
-/// The list of what is on offer lives only in this process. The drive mirrors
-/// it only while it can reach this process, so a Serval that is force-quit
-/// leaves an empty drive behind, and nothing is ever written to disk. At the
-/// next launch ``launch()`` removes the stale socket and unmounts any drive an
-/// earlier run left mounted (it may belong to an older build of the
-/// extension).
+/// The list of what is on offer lives only in this process, and nothing is ever
+/// written to disk. The drive holds a connection open to this process. When it
+/// closes, after a quit, a crash or a force quit, the drive's extension exits
+/// and macOS unmounts the drive.
+///
+/// Serval can't unmount the drive itself: its sandbox refuses the right that
+/// takes. So a drive left by 1.13.2 or older, whose extension doesn't hold a
+/// connection, stays until the Mac restarts.
 @MainActor
 final class CrateDrive: CrateFileOffering {
     static let shared = CrateDrive()
@@ -48,10 +49,6 @@ final class CrateDrive: CrateFileOffering {
     /// The mount in progress, so an offer and a stream start that both need
     /// the drive share one attempt.
     private var mounting: Task<URL?, Never>?
-    /// Launch's cleanup of an earlier run's mount. A stream that starts at once
-    /// waits for it, so the cleanup cannot unmount the drive that stream just
-    /// mounted.
-    private var launchCleanup: Task<Void, Never>?
     private var armGeneration = 0
     private var armed = false
 
@@ -67,13 +64,9 @@ final class CrateDrive: CrateFileOffering {
 
     // MARK: - Launch and quit
 
-    /// Everything the drive needs at launch, and the cleanup of anything an
-    /// earlier run left behind.
+    /// Everything the drive needs at launch.
     func launch() {
         server.start()
-        launchCleanup = Task {
-            await releaseLeftoverMounts()
-        }
         Task {
             // Asked again for a few seconds if the answer is no. The first
             // launch after an install asks within a second of macOS
@@ -87,13 +80,10 @@ final class CrateDrive: CrateFileOffering {
         }
     }
 
-    /// At quit. Best effort, because a force quit skips it entirely and the
-    /// next launch covers that case.
+    /// At quit. Closing the server's end is what unmounts the drive, and a force
+    /// quit closes it too.
     func shutdown() {
         server.stop()
-        if let mountURL {
-            Self.unmount(mountURL)
-        }
         mountURL = nil
     }
 
@@ -280,14 +270,12 @@ final class CrateDrive: CrateFileOffering {
 
     /// The drive's mount point, mounting it if it is not mounted.
     private func ensureMounted() async -> URL? {
-        await launchCleanup?.value
         // A drive served by another build's extension cannot read this build's
         // answers. Remounted, so the extension in this bundle serves it.
-        if server.takeForeignDriveSeen(), let stale = mountURL ?? Self.driveMounts().first.map({
-            URL(fileURLWithPath: $0.path, isDirectory: true)
-        }) {
+        if server.takeForeignDriveSeen(),
+           let stale = mountURL?.path ?? Self.driveMounts().first?.path {
             ServalLog.event(.crate, "remounting a Crate drive left by another build")
-            _ = await Task.detached(priority: .userInitiated) { Self.unmount(stale) }.value
+            await release(stale)
             mountURL = nil
         }
         if let mountURL, Self.isMounted(at: mountURL.path) { return mountURL }
@@ -318,8 +306,7 @@ final class CrateDrive: CrateFileOffering {
                 ServalLog.event(.crate, "Crate drive already mounted; using it")
                 return URL(fileURLWithPath: existing.path, isDirectory: true)
             }
-            let stale = URL(fileURLWithPath: existing.path, isDirectory: true)
-            _ = await Task.detached(priority: .userInitiated) { Self.unmount(stale) }.value
+            await release(existing.path)
         }
         let started = ContinuousClock.now
         do {
@@ -369,29 +356,20 @@ final class CrateDrive: CrateFileOffering {
         return parts.joined(separator: " <- ")
     }
 
-    /// Deals with whatever an earlier run left mounted.
-    ///
-    /// A drive at the usual path that still answers is kept: that is what a
-    /// force quit leaves, and its extension is this bundle's. One that does not
-    /// answer, which is what replacing the app under a mounted drive produces,
-    /// or one at any other path, is unmounted, by force if it has to be. It is
-    /// read-only and holds nothing, so forcing it can lose nothing.
-    private func releaseLeftoverMounts() async {
-        // Off the main thread: a forced unmount can take seconds.
-        await Task.detached(priority: .utility) {
-            for existing in Self.driveMounts() {
-                let healthy = existing.path == Self.canonicalMountPath && Self.isHealthy(existing.path)
-                if healthy {
-                    ServalLog.event(.crate,
-                                    "Crate drive left mounted by an earlier run answers; keeping it")
-                    continue
-                }
-                let released = Self.unmount(URL(fileURLWithPath: existing.path, isDirectory: true))
-                ServalLog.event(.crate,
-                                "Crate drive left mounted at \(existing.path) by an earlier run does not answer: "
-                                + (released ? "unmounted" : "could not be unmounted"))
+    /// Unmounts a drive by closing the connection it holds open, and waits up to
+    /// two seconds for it to go.
+    private func release(_ path: String) async {
+        if server.releaseDrive() {
+            let deadline = ContinuousClock.now + .seconds(2)
+            while Self.isMounted(at: path), ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(20))
             }
-        }.value
+        }
+        if Self.isMounted(at: path) {
+            ServalLog.failure(.crate,
+                              "Crate drive at \(path) won't unmount; an older Serval left it, "
+                              + "and it goes when the Mac restarts")
+        }
     }
 
     nonisolated static let canonicalMountPath = "/Volumes/" + CrateDriveWire.volumeName
@@ -422,50 +400,5 @@ final class CrateDrive: CrateFileOffering {
         var info = stat()
         guard stat(path, &info) == 0 else { return false }
         return (try? FileManager.default.contentsOfDirectory(atPath: path)) != nil
-    }
-
-    /// Unmounts the drive: the ordinary way first, and by force if something
-    /// holds it busy (`-47`, measured at launch after a relaunch). Nothing on
-    /// the drive can be lost, because nothing is written to it.
-    @discardableResult
-    private nonisolated static func unmount(_ url: URL) -> Bool {
-        do {
-            try NSWorkspace.shared.unmountAndEjectDevice(at: url)
-            return true
-        } catch {
-            ServalLog.event(.crate,
-                            "Crate drive at \(url.path) did not unmount (\((error as NSError).code)); forcing it")
-        }
-        let forced = forceUnmount(url)
-        if !forced {
-            ServalLog.failure(.crate, "Crate drive at \(url.path) would not unmount even by force")
-        }
-        return forced
-    }
-
-    /// Disk Arbitration's forced unmount, waited on for at most five seconds.
-    private nonisolated static func forceUnmount(_ url: URL) -> Bool {
-        guard let session = DASessionCreate(kCFAllocatorDefault),
-              let disk = DADiskCreateFromVolumePath(kCFAllocatorDefault, session, url as CFURL) else {
-            return false
-        }
-        let queue = DispatchQueue(label: "com.rootbloader.serval.crate-unmount")
-        DASessionSetDispatchQueue(session, queue)
-        defer { DASessionSetDispatchQueue(session, nil) }
-        let outcome = UnmountOutcome()
-        let context = Unmanaged.passRetained(outcome).toOpaque()
-        DADiskUnmount(disk, DADiskUnmountOptions(kDADiskUnmountOptionForce), { _, dissenter, context in
-            guard let context else { return }
-            let outcome = Unmanaged<UnmountOutcome>.fromOpaque(context).takeRetainedValue()
-            outcome.succeeded = dissenter == nil
-            outcome.done.signal()
-        }, context)
-        guard outcome.done.wait(timeout: .now() + 5) == .success else { return false }
-        return outcome.succeeded
-    }
-
-    private nonisolated final class UnmountOutcome: @unchecked Sendable {
-        let done = DispatchSemaphore(value: 0)
-        var succeeded = false
     }
 }

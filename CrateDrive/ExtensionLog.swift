@@ -34,6 +34,9 @@ enum ExtensionLog {
             .appendingPathComponent("crate-drive.log")
     }
 
+    /// Waits for every line so far to reach the file.
+    static func flush() { queue.sync {} }
+
     static func say(_ message: String) {
         unified.info("\(message, privacy: .public)")
         queue.async {
