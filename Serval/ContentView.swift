@@ -85,18 +85,15 @@ struct ContentView: View {
         // NSWindow. Keeping the browser mounted preserves its exact frame
         // while the stream covers it.
         ZStack {
-            // Only Advanced Profiling takes the browser out while streaming.
-            if model.activeStream?.hasStreamed != true || preferences.draws(.hostList) {
-                browser
-                    // The browser's blurs sample the desktop. Visible under
-                    // fullscreen video, they cost 24 drawing passes per frame,
-                    // enough to overheat a fanless Mac in three minutes. Don't
-                    // animate this: the closing dissolve fades the stream over a
-                    // browser that is already opaque.
-                    .opacity(model.activeStream?.hasStreamed == true ? 0 : 1)
-                    .allowsHitTesting(model.activeStream == nil)
-                    .accessibilityHidden(model.activeStream != nil)
-            }
+            browser
+                // The browser's blurs sample the desktop. Visible under
+                // fullscreen video, they cost 24 drawing passes per frame,
+                // enough to overheat a fanless Mac in three minutes. Don't
+                // animate this: the closing dissolve fades the stream over a
+                // browser that is already opaque.
+                .opacity(model.activeStream?.hasStreamed == true ? 0 : 1)
+                .allowsHitTesting(model.activeStream == nil)
+                .accessibilityHidden(model.activeStream != nil)
 
             if let stream = model.activeStream {
                 StreamWindow(

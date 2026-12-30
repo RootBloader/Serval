@@ -177,14 +177,6 @@ final class StreamPreferences {
         didSet { defaults.set(advancedProfiling, forKey: Key.advancedProfiling) }
     }
 
-    /// What Advanced Profiling leaves out of the stream window. Not saved, so a
-    /// part switched off for a measurement is back at the next launch.
-    var hiddenElements: Set<StreamElement> = []
-
-    func draws(_ element: StreamElement) -> Bool {
-        !advancedProfiling || !hiddenElements.contains(element)
-    }
-
     /// Whether the host is told, for an HDR stream, which SDR white level to
     /// render at & this display's peak, so both desktops show the same white &
     /// HDR content fits under the peak. Off sends neither. The picture is shown
@@ -979,6 +971,7 @@ struct VideoSettings: View {
     /// turns its HAL listener into a counter this page can watch.
     @State private var deviceGeneration = 0
     @State private var microphoneWatch: MicrophoneDeviceWatch?
+    @State private var hasClip = StreamClip.isSaved
 
     var body: some View {
         let screens = NSScreen.screens
@@ -1076,12 +1069,19 @@ struct VideoSettings: View {
                 Toggle("Stats Overlay", isOn: $preferences.showStatistics)
 
                 Toggle("Advanced profiling", isOn: $preferences.advancedProfiling)
-                if preferences.advancedProfiling {
-                    ProfilingControls(preferences: preferences)
-                }
 
                 Button("Open Logs Folder") {
                     NSWorkspace.shared.open(ServalLog.directory)
+                }
+
+                // Shown with Advanced profiling off too: the clip is a
+                // recording of the screen, so it's never without a way out.
+                if hasClip {
+                    Button("Delete Clip") {
+                        try? FileManager.default.removeItem(at: StreamClip.defaultURL)
+                        hasClip = StreamClip.isSaved
+                    }
+                    note("A few seconds of a stream's video, saved by Record Clip in Shortcuts or a script. It shows what was on screen & stays on this Mac.")
                 }
             } header: {
                 Text("Diagnostics")
@@ -1093,6 +1093,7 @@ struct VideoSettings: View {
             screenGeneration += 1
         }
         .onAppear {
+            hasClip = StreamClip.isSaved
             // Held in state so the listener is removed when the page goes away.
             // The handler is delivered on the main queue, never an audio thread.
             microphoneWatch = MicrophoneDeviceWatch {

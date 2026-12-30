@@ -92,7 +92,7 @@ enum ControlURL {
     private static let knownKeys: [String: Set<String>] = [
         "configure": ["width", "height", "matchdisplay", "fps", "followfps", "display", "launchmode",
                       "vsync", "hdr", "codec", "yuv444", "audio", "color", "mic", "remotewifi",
-                      "stats", "profiling", "hide"],
+                      "stats", "profiling"],
         "bitrate": ["scope", "preset", "kbps", "auto"],
         "controls": ["pointer", "gestures", "cursor", "clipboard", "startmenu"],
         "start": ["host", "fullscreen"],
@@ -190,16 +190,6 @@ enum ControlURL {
         intent.applyRemoteBitrateOnWifi = flag("remotewifi")
         intent.showStatistics = flag("stats")
         intent.advancedProfiling = flag("profiling")
-        if let raw = query["hide"] {
-            let names = raw == "none" ? [] : raw.split(separator: ",").map(String.init)
-            let elements = names.compactMap(StreamElement.init(rawValue:))
-            guard elements.count == names.count else {
-                let known = StreamElement.allCases.map(\.rawValue).joined(separator: ", ")
-                return .failure(.init("hide must be none, or any of \(known), separated by commas"))
-            }
-            intent.hiddenElements = elements
-            recognized = true
-        }
 
         // Older scripts send vsync, so it's accepted & changes nothing.
         guard recognized else {
@@ -413,14 +403,13 @@ enum ControlURL {
         }
     }
 
-    /// `kind=live|full|summary|stream|elements`. Runs the intent & flattens its
-    /// lines with ` | `, because a reply is one log line.
+    /// `kind=live|full|summary|stream`. Runs the intent & flattens its lines
+    /// with ` | `, because a reply is one log line.
     private static func diagnostics(_ query: [String: String]) async -> Result<String, ControlError> {
         let kinds: [String: DiagnosticsKind] = ["live": .liveStats, "full": .fullStats,
-                                                "summary": .lastSummary, "stream": .streamState,
-                                                "elements": .elements]
+                                                "summary": .lastSummary, "stream": .streamState]
         guard let kind = kinds[query["kind"] ?? "live"] else {
-            return .failure(.init("kind must be live, full, summary, stream or elements"))
+            return .failure(.init("kind must be live, full, summary or stream"))
         }
         let intent = GetDiagnosticsIntent()
         intent.kind = kind

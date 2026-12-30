@@ -213,7 +213,6 @@ struct ConfigureStreamIntent: AppIntent {
     @Parameter(title: "Remote bitrate on Wi-Fi") var applyRemoteBitrateOnWifi: Bool?
     @Parameter(title: "Show statistics") var showStatistics: Bool?
     @Parameter(title: "Advanced profiling") var advancedProfiling: Bool?
-    @Parameter(title: "Hide in stream window") var hiddenElements: [StreamElement]?
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
@@ -222,7 +221,7 @@ struct ConfigureStreamIntent: AppIntent {
         let fields: [Any?] = [width, height, followDisplayResolution, fps, followDisplayFps,
                               display, launchMode, hdr, codec, yuv444, audio,
                               caracalColor, caracalMic, applyRemoteBitrateOnWifi, showStatistics,
-                              advancedProfiling, hiddenElements]
+                              advancedProfiling]
         guard fields.contains(where: { $0 != nil }) else {
             throw ServalIntentError.nothingToConfigure
         }
@@ -255,10 +254,6 @@ struct ConfigureStreamIntent: AppIntent {
                 throw ServalIntentError.invalidConfiguration(
                     "Frame rate must be \(StreamLimits.frameRateRange.lowerBound)–\(StreamLimits.frameRateRange.upperBound), not \(fps).")
             }
-        }
-        if let hiddenElements, !hiddenElements.isEmpty,
-           !(advancedProfiling ?? prefs.advancedProfiling) {
-            throw ServalIntentError.needsAdvancedProfiling
         }
         let displayID = try display.map(Self.resolveDisplayID)
 
@@ -338,11 +333,6 @@ struct ConfigureStreamIntent: AppIntent {
             prefs.advancedProfiling = advancedProfiling
             applied.append("profiling=\(prefs.advancedProfiling)")
         }
-        if let hiddenElements {
-            prefs.hiddenElements = Set(hiddenElements)
-            let names = prefs.hiddenElements.map(\.rawValue).sorted()
-            applied.append("hide=\(names.isEmpty ? "none" : names.joined(separator: ","))")
-        }
         let text = "Applied " + applied.joined(separator: ", ")
         return .result(value: text, dialog: "\(text)")
     }
@@ -416,13 +406,11 @@ enum DiagnosticsKind: String, CaseIterable, AppEnum {
     case fullStats
     case lastSummary
     case streamState
-    case elements
 
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "Diagnostics"
     static let caseDisplayRepresentations: [DiagnosticsKind: DisplayRepresentation] = [
         .liveStats: "Live stats", .fullStats: "Full metrics",
         .lastSummary: "Latest attempt summary", .streamState: "Stream state",
-        .elements: "Element switches",
     ]
 }
 
@@ -444,8 +432,6 @@ struct GetDiagnosticsIntent: AppIntent {
             text = Self.latestAttemptReadout()
         case .streamState:
             text = Self.streamState(try await liveAppModel().activeStream)
-        case .elements:
-            text = Self.elementSwitches()
         }
         return .result(value: text, dialog: "\(text)")
     }
@@ -461,18 +447,6 @@ struct GetDiagnosticsIntent: AppIntent {
         guard !stream.phase.isEnded else { throw ServalIntentError.streamEnded }
         guard stream.phase.isStreaming else { throw ServalIntentError.streamStarting }
         return stream
-    }
-
-    /// Every part a cost measurement can switch, as `configure` would set it.
-    @MainActor
-    private static func elementSwitches() -> String {
-        let preferences = StreamPreferences.shared
-        var switches = StreamElement.allCases.map {
-            ($0.rawValue, !preferences.hiddenElements.contains($0))
-        }
-        switches += [("stats", preferences.showStatistics), ("mic", preferences.caracalMic),
-                     ("profiling", preferences.advancedProfiling), ("clip", StreamClip.isSaved)]
-        return switches.map { "\($0.0)=\($0.1 ? 1 : 0)" }.joined(separator: " ")
     }
 
     /// What the stream window shows, in one line. Answers whatever the state,

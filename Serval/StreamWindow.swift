@@ -225,8 +225,7 @@ struct StreamWindow: View {
         ZStack(alignment: .topTrailing) {
             StreamVideoSurface(controller: controller)
 
-            if !controller.isPointerCaptured, !controller.isFullscreen,
-               preferences.draws(.titleBar) {
+            if !controller.isPointerCaptured, !controller.isFullscreen {
                 StreamTitlebarBackdrop()
                     .transition(.opacity)
             }
@@ -235,7 +234,7 @@ struct StreamWindow: View {
             // edge that touch another macOS display. CursorHandoffGlow owns the
             // one-shot 1.8-second presentation; pointer capture changes cannot
             // insert it again.
-            if controller.isFullscreen, preferences.draws(.hints) {
+            if controller.isFullscreen {
                 CursorHandoffGlow(controller: controller)
                     .transition(.opacity)
             }
@@ -256,7 +255,7 @@ struct StreamWindow: View {
                 // the bottom centre, so an interruption would draw its toast
                 // straight over the pointer-released pill. An ended stream
                 // already loses these the same way, through `phase.isStreaming`.
-                if !controller.isInterrupted, preferences.draws(.hints) {
+                if !controller.isInterrupted {
                     StreamToastStack(controller: controller, reduceMotion: reduceMotion)
                 }
             }

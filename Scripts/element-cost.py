@@ -1,30 +1,22 @@
 #!/usr/bin/env python3
-"""What each part of the stream window costs per screen update.
+"""What each screen update costs while a stream or clip runs.
 
-Plays the saved clip, switches one part at a time, & reads counters macOS
-already keeps, so nothing is traced & the measuring costs almost nothing.
+Reads counters macOS already keeps, so nothing is traced, nothing in Serval
+changes & the measuring costs almost nothing.
 
-  Scripts/element-cost.py                    # every part, on the saved clip
-  Scripts/element-cost.py hostlist hints     # only these
-  Scripts/element-cost.py --live hints       # on the stream that's running
-  Scripts/element-cost.py --watch            # change nothing, read what's running
+  Scripts/element-cost.py                    # one 3 second reading
+  Scripts/element-cost.py --seconds 10 --json
 
-Record the clip once, while a stream runs: serval-ctl.sh record seconds=5.
-Leave the Mac alone while it measures. Every setting goes back afterwards.
+For the same frames every run, play the saved clip: record it once while a
+stream runs (serval-ctl.sh record seconds=5), stop, then
+serval-ctl.sh replay fullscreen=1. Keep Serval in front & leave the Mac alone
+while it reads.
 
-Graphics ms is work: busy time corrected for the chip's speed, which macOS
-changes with load. A part that only raises the speed shows as faster updates,
-not as saved ms. "Noise" is the standard error of the rounds. Treat a cost
-smaller than about twice its noise as zero.
+Graphics ms is time the chip was busy. macOS changes the chip's speed with
+load, so compare it only between readings at a similar MHz.
 """
-import argparse, ctypes, ctypes.util, json, os, re, struct, subprocess, sys, time
-from pathlib import Path
-from statistics import mean, stdev
+import argparse, ctypes, ctypes.util, json, re, struct, subprocess, sys, time
 
-CTL = Path(__file__).with_name("serval-ctl.sh")
-HIDEABLE = ["hostlist", "titlebar", "hints"]
-SETTINGS = ["stats", "mic"]
-PARTS = HIDEABLE + SETTINGS
 PROCESSES = {"WindowServer": "WindowServer", "Serval": "Serval", "VTDecoderXPCService": "Decoder"}
 
 
@@ -162,184 +154,33 @@ def measure(report, table, seconds):
     return {
         "updates": rate,
         "graphics": spent / rate,
-        "work": spent * clock / rate,
         "clock": clock,
         "processor": {n: (after_processor[n] - processor[n]) * 1000 / elapsed / rate for n in processor},
         "heat": heat(),
     }
 
 
-def ctl(*arguments, quiet=False):
-    result = subprocess.run([str(CTL), *arguments], capture_output=True, text=True)
-    text = (result.stdout + result.stderr).strip()
-    if result.returncode and not quiet:
-        sys.exit(f"serval-ctl.sh {' '.join(arguments)}: {text}")
-    return text if result.returncode == 0 else ""
-
-
-def switches():
-    return {k: v == "1" for k, v in re.findall(r"(\w+)=([01])", ctl("diagnostics", "kind=elements"))}
-
-
-def is_front():
-    return '"Serval"' in run("lsappinfo", "info", "-only", "name", run("lsappinfo", "front").strip())
-
-
-def front(app):
-    subprocess.run(["open", "-a", app], check=True)
-    for _ in range(20):
-        time.sleep(0.25)
-        if is_front():
-            return
-    sys.exit("Serval didn't come to the front, so the numbers would be wrong.")
-
-
-def measure_in_front(report, table, options):
-    """Another app over the stream changes what macOS draws, so read again."""
-    for _ in range(5):
-        if not is_front():
-            front(options.app)
-            time.sleep(1)
-        sample = measure(report, table, options.seconds)
-        if is_front():
-            return sample
-        print("Another app came to the front. Reading again.", file=sys.stderr)
-    sys.exit("Other apps kept coming to the front. Leave the Mac alone while it measures.")
-
-
-def play(fullscreen):
-    ctl("replay", f"fullscreen={int(fullscreen)}")
-    for _ in range(40):
-        time.sleep(0.25)
-        if "Streaming" in ctl("diagnostics", "kind=stream"):
-            break
-    else:
-        sys.exit("The clip didn't start.")
-    time.sleep(3)  # the fullscreen animation & the first seconds' alerts
-    if fullscreen and "fullscreen=true" not in ctl("diagnostics", "kind=stream"):
-        sys.exit("The clip isn't in fullscreen, so the numbers would be wrong.")
-
-
-def total(sample):
-    return sum(sample["processor"].values())
-
-
 def show(sample):
     parts = ", ".join(f"{name} {spent:.2f}" for name, spent in sample["processor"].items())
+    total = sum(sample["processor"].values())
     print(f"{sample['updates']:.0f} screen updates a second. Each takes {sample['graphics']:.2f} ms of the "
-          f"graphics chip at {sample['clock']:.0f} MHz & {total(sample):.2f} ms of processor ({parts}). "
+          f"graphics chip at {sample['clock']:.0f} MHz & {total:.2f} ms of processor ({parts}). "
           f"Heat level {sample['heat']}, where 0 is normal.")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("parts", nargs="*", metavar="part", help=", ".join(PARTS))
-    parser.add_argument("--live", action="store_true", help="measure the running stream, not the clip")
-    parser.add_argument("--watch", action="store_true", help="only read what's running")
-    parser.add_argument("--windowed", action="store_true", help="play the clip in a window")
-    parser.add_argument("--rounds", type=int, default=3)
-    parser.add_argument("--seconds", type=float, default=3, help="length of each reading")
+    parser.add_argument("--seconds", type=float, default=3, help="length of the reading")
     parser.add_argument("--json", action="store_true")
-    parser.add_argument("--app", default=os.environ.get("SERVAL_APP", "/Applications/Serval.app"))
     options = parser.parse_args()
-    if unknown := set(options.parts) - set(PARTS):
-        parser.error(f"unknown part {', '.join(sorted(unknown))}; choose from {', '.join(PARTS)}")
-    if options.rounds < 1 or options.seconds <= 0:
-        parser.error("--rounds & --seconds must be above zero")
+    if options.seconds <= 0:
+        parser.error("--seconds must be above zero")
 
-    os.environ["SERVAL_APP"] = options.app
     report, table = Report(), speeds()
     if not table:
         sys.exit("This Mac doesn't list its graphics speeds.")
-    if options.watch:
-        sample = measure(report, table, options.seconds)
-        print(json.dumps(sample)) if options.json else show(sample)
-        return
-
-    original = switches()
-    state = ctl("diagnostics", "kind=stream")
-    if options.live and "Streaming" not in state:
-        sys.exit("--live needs a running stream.")
-    if not options.live and state != "none":
-        sys.exit("A stream is on screen. Stop it, or use --live to measure it.")
-    if not options.live and not original["clip"]:
-        sys.exit("No clip is saved. While a stream runs: Scripts/serval-ctl.sh record seconds=5")
-
-    fullscreen = "fullscreen=true" in state if options.live else not options.windowed
-    # Fullscreen has no title bar to back.
-    parts = options.parts or [p for p in PARTS if p != "titlebar" or not fullscreen]
-
-    def switch(part, on):
-        if part in HIDEABLE:
-            hidden = {p for p in HIDEABLE if not original[p]}
-            hidden = hidden - {part} if on else hidden | {part}
-            ctl("configure", "hide=" + (",".join(sorted(hidden)) or "none"))
-        else:
-            ctl("configure", f"{part}={int(on)}")
-        time.sleep(3 if part == "mic" else 1)  # the mic shows an alert for 1.8 s
-
-    costs, baselines = {part: [] for part in parts}, []
-    try:
-        ctl("configure", "profiling=1")
-        front(options.app)
-        if not options.live:
-            play(fullscreen)
-            front(options.app)
-        baselines.append(measure_in_front(report, table, options))
-        for turn in range(options.rounds):
-            # Every other round runs backwards, so warming up doesn't always
-            # count against the same part.
-            for part in parts if turn % 2 == 0 else reversed(parts):
-                switch(part, not original[part])
-                flipped = measure_in_front(report, table, options)
-                switch(part, original[part])
-                baselines.append(measure_in_front(report, table, options))
-                near = baselines[-2:]
-                sign = 1 if original[part] else -1
-                clock = mean(b["clock"] for b in near)
-                costs[part].append({
-                    "graphics": sign * (mean(b["work"] for b in near) - flipped["work"]) / clock,
-                    "processor": sign * (mean(map(total, near)) - total(flipped)),
-                    "updates": sign * (mean(b["updates"] for b in near) - flipped["updates"]),
-                    "clock": sign * (clock - flipped["clock"]),
-                })
-    finally:
-        hidden = ",".join(p for p in HIDEABLE if not original[p]) or "none"
-        # Hiding needs profiling on, so that goes back last.
-        ctl("configure", f"hide={hidden}", *(f"{p}={int(original[p])}" for p in SETTINGS), quiet=True)
-        ctl("configure", f"profiling={int(original['profiling'])}", quiet=True)
-        if not options.live:
-            ctl("stop", quiet=True)
-
-    base = {k: mean(b[k] for b in baselines) for k in ("updates", "graphics", "work", "clock")}
-    base["processor"] = {n: mean(b["processor"][n] for b in baselines) for n in baselines[0]["processor"]}
-    base["heat"] = max(b["heat"] for b in baselines)
-
-    def spread(values):
-        return stdev(values) / len(values) ** 0.5 if len(values) > 1 else float("nan")
-
-    rows = []
-    for part in parts:
-        row = {"part": part, "on": original[part]}
-        for key in ("graphics", "processor", "updates", "clock"):
-            values = [c[key] for c in costs[part]]
-            row[key], row[key + "Noise"] = mean(values), spread(values)
-        row["graphicsShare"] = row["graphics"] / (base["work"] / base["clock"]) * 100
-        row["processorShare"] = row["processor"] / total(base) * 100
-        rows.append(row)
-    rows.sort(key=lambda row: -row["graphics"])
-    if options.json:
-        print(json.dumps({"baseline": base, "parts": rows}, indent=2))
-        return
-    show(base)
-    print(f"\n{'part':<10}{'graphics ms':>12}{'%':>6}{'noise':>7}{'processor ms':>14}{'%':>6}{'noise':>7}"
-          f"{'updates/s':>11}{'noise':>7}{'MHz':>7}")
-    for row in rows:
-        print(f"{row['part'] + ('' if row['on'] else '*'):<10}{row['graphics']:>12.2f}{row['graphicsShare']:>6.0f}"
-              f"{row['graphicsNoise']:>7.2f}{row['processor']:>14.2f}{row['processorShare']:>6.0f}"
-              f"{row['processorNoise']:>7.2f}{row['updates']:>+11.0f}{row['updatesNoise']:>7.0f}{row['clock']:>+7.0f}")
-    print("\nms, updates/s & MHz are what having the part on adds.", end="")
-    print(" * is off in Settings; its cost is what turning it on would add." if not all(r["on"] for r in rows) else "")
+    sample = measure(report, table, options.seconds)
+    print(json.dumps(sample)) if options.json else show(sample)
 
 
 if __name__ == "__main__":

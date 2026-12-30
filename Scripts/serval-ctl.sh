@@ -11,7 +11,7 @@
 #   Scripts/serval-ctl.sh reconnect
 #   Scripts/serval-ctl.sh stop session=0        # keep the host session running
 #   Scripts/serval-ctl.sh status host=HOST-NAME refresh=0
-#   Scripts/serval-ctl.sh diagnostics kind=stream   # or live, full, summary, elements
+#   Scripts/serval-ctl.sh diagnostics kind=stream   # or live, full, summary
 #   Scripts/serval-ctl.sh record seconds=5      # then: stop, replay fullscreen=1
 #
 # SERVAL_APP=/path/to/Serval.app drives another build instead.

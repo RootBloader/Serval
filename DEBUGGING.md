@@ -59,21 +59,23 @@ requests, and state changes worth knowing. On (Settings > Stream, or
   refreshes. That moment is computed from the display link, so a low `cvMiss`
   doesn't prove macOS showed every frame. The Hitches instrument does.
 
-### What one part of the window costs
+### What a screen update costs
 
-`Scripts/element-cost.py` says what each part adds to a screen update, in ms of
-the graphics chip, ms of processor time & percent of the total. It plays a saved
-clip, so every run draws the same frames & no host is needed:
+`Scripts/element-cost.py` reads what each screen update takes, in ms of the
+graphics chip & ms of processor time, from whatever is running. It changes
+nothing. Two live streams never draw the same frames, so compare builds on the
+saved clip, which needs no host:
 
 ```bash
 Scripts/serval-ctl.sh configure profiling=1
 Scripts/serval-ctl.sh record seconds=5    # once, while a stream runs
-Scripts/element-cost.py                   # after the stream has stopped
+Scripts/serval-ctl.sh stop
+Scripts/serval-ctl.sh replay fullscreen=1
+Scripts/element-cost.py
 ```
 
-`--watch` changes nothing & reads whatever is running, a live stream included.
-`--live` switches parts on a live stream. A clip has no network or audio, so
-measure receiving packets & playing sound with `--watch` on a live stream.
+A clip has no network or audio, so measure receiving packets & playing sound on
+a live stream. Settings > Stream has a Delete Clip button while a clip is saved.
 
 Read updates a second first. A 240 Hz display that updates 120 times a second
 shows half the frames, however cheap each one is.
