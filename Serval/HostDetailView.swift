@@ -167,6 +167,7 @@ struct HostDetailView: View {
 
         case .failed(let message):
             StatusCard(symbol: "exclamationmark.triangle",
+                       isFailure: true,
                        title: "Could not load this PC",
                        message: message)
 
@@ -962,14 +963,19 @@ private struct DetailCard<Content: View>: View {
 
 private struct StatusCard<Actions: View>: View {
     let symbol: String
+    /// Draws the symbol in the error color. A PC that is off or asleep hasn't
+    /// failed, so its card stays gray.
+    var isFailure = false
     var showsProgress = false
     let title: String
     let message: String?
     @ViewBuilder var actions: Actions
 
-    init(symbol: String, showsProgress: Bool = false, title: String, message: String?,
+    init(symbol: String, isFailure: Bool = false, showsProgress: Bool = false,
+         title: String, message: String?,
          @ViewBuilder actions: () -> Actions = { EmptyView() }) {
         self.symbol = symbol
+        self.isFailure = isFailure
         self.showsProgress = showsProgress
         self.title = title
         self.message = message
@@ -987,7 +993,8 @@ private struct StatusCard<Actions: View>: View {
                 } else {
                     Image(systemName: symbol)
                         .font(.system(size: 22, weight: .light))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(isFailure ? AnyShapeStyle(.servalError)
+                                                   : AnyShapeStyle(.secondary))
                 }
             }
             .frame(width: 48, height: 48)

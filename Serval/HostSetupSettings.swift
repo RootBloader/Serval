@@ -252,7 +252,7 @@ private struct CaracalConfigView: View {
         if let failure = setup.applyFailure {
             Section {
                 Label(failure, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.servalWarning)
+                    .foregroundStyle(.servalError)
             }
         }
 

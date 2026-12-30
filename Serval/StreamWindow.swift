@@ -1910,8 +1910,8 @@ private extension StreamController.TransientToast.Kind {
 
     var accent: Color {
         switch self {
-        case .pointerOverride: .servalInfo
-        case .microphone, .performance, .wifi, .fastLaneDisabled: .servalWarning
+        case .pointerOverride, .microphone: .servalInfo
+        case .performance, .wifi, .fastLaneDisabled: .servalWarning
         // The error color rather than the warning the others use. Those name
         // something the stream is already doing about itself; this one is
         // costing the user input smoothness until they go and change a macOS
@@ -2141,7 +2141,7 @@ private struct ClipboardOverlay: View {
         switch state.stage {
         case .transferring, .ready: .servalInfo
         case .completed: .servalReady
-        case .failed: .servalWarning
+        case .failed: .servalError
         }
     }
 }
@@ -2437,7 +2437,8 @@ private struct StatusGlyph: View {
         } else if let symbol = status.symbolName {
             Image(systemName: symbol)
                 .font(.system(size: large ? 38 : 16, weight: large ? .thin : .regular))
-                .foregroundStyle(.white.opacity(large ? 0.5 : 0.8))
+                .foregroundStyle(status.indicator == .error
+                                 ? Color.servalError : .white.opacity(large ? 0.5 : 0.8))
         }
     }
 }
@@ -2515,8 +2516,9 @@ private struct StreamStatusCard: View {
 
 /// The floating status toast, pinned to the bottom center over the video. A
 /// dark rounded card matching the app's other stream overlays: a glyph or
-/// spinner, one line of text with an optional second, and any action on the
-/// trailing edge.
+/// spinner, a title with an optional detail under it, and any action on the
+/// trailing edge. The detail wraps to as many lines as it needs, because it ends
+/// with what to do next.
 private struct StreamStatusToast: View {
     let status: ConnectionStatus
     /// The ending's diagnostic code, printed small under the detail line; see
@@ -2535,7 +2537,7 @@ private struct StreamStatusToast: View {
                     Text(detail)
                         .font(.system(size: 11))
                         .foregroundStyle(.white.opacity(0.6))
-                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: 320, alignment: .leading)
                 }
                 if let code {
