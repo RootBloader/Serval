@@ -28,6 +28,8 @@ enum ServalPalette {
 /// Status colors. Gold is for controls & selection, never for a status. These
 /// keep clear of it & of each other, & all read at 4.5 to 1 or better on a panel.
 extension ShapeStyle where Self == Color {
+    /// Text & symbols on a gold fill, where white is under 2 to 1.
+    static var servalOnGold: Color { ServalPalette.color(ServalPalette.ground) }
     /// Working, connected or finished.
     static var servalReady: Color { ServalPalette.color(0x5BD778) }
     /// Something in progress that needs nothing.

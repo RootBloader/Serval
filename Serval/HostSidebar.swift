@@ -14,13 +14,23 @@ import SwiftUI
 /// the host until the list says otherwise.
 struct HostSidebar: View {
     @Bindable var model: AppModel
+    @FocusState private var listIsFocused: Bool
+    @Environment(\.controlActiveState) private var controlActiveState
+
+    /// macOS fills the selected row with gold only while the list has the
+    /// keyboard in the key window, & with gray otherwise. A sidebar list
+    /// leaves `backgroundProminence` at standard, so the rows are told here.
+    private func isOnGold(_ host: HostRecord) -> Bool {
+        host.id == model.selectedHostID && listIsFocused && controlActiveState == .key
+    }
 
     var body: some View {
         List(selection: $model.selectedHostID) {
                 if !model.hosts.isEmpty {
                     Section("Hosts") {
                         ForEach(model.hosts) { host in
-                            HostRow(host: host, status: model.connectionStatus(for: host))
+                            HostRow(host: host, status: model.connectionStatus(for: host),
+                                    isOnGold: isOnGold(host))
                                 .tag(host.id)
                                 .contextMenu {
                                     if model.canWake(host) {
@@ -40,7 +50,7 @@ struct HostSidebar: View {
                     Section("Discoverable") {
                         ForEach(model.discoverable) { host in
                             HostRow(host: host, status: model.connectionStatus(for: host),
-                                    isDiscoverable: true)
+                                    isDiscoverable: true, isOnGold: isOnGold(host))
                                 .tag(host.id)
                                 .contextMenu {
                                     Button("Pair") {
@@ -59,6 +69,7 @@ struct HostSidebar: View {
                 }
         }
         .listStyle(.sidebar)
+        .focused($listIsFocused)
         .overlay {
             // "Looking for hosts" over a list that is explaining why a
             // machine it can see is unreachable would contradict it.
@@ -111,14 +122,19 @@ private struct HostRow: View {
     /// stopped answering still says so.
     var isDiscoverable = false
 
+    /// Whether the list is filling this row with gold.
+    var isOnGold = false
+
     private var subtitle: String {
         guard isDiscoverable, status == .unpaired,
               let address = host.preferredAddress else { return status.shortLabel }
         return address
     }
 
+    /// The status colors don't show up on gold. The second line still says it.
     private var dotColor: Color {
-        isDiscoverable && status == .unpaired ? .secondary : status.indicator.dotColor
+        if isOnGold { return .servalOnGold }
+        return isDiscoverable && status == .unpaired ? .secondary : status.indicator.dotColor
     }
 
     var body: some View {
@@ -129,10 +145,11 @@ private struct HostRow: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(host.name)
                     .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(isOnGold ? Color.servalOnGold : .primary)
                     .lineLimit(1)
                 Text(subtitle)
                     .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(isOnGold ? Color.servalOnGold.opacity(0.8) : .secondary)
                     .lineLimit(1)
             }
         }
