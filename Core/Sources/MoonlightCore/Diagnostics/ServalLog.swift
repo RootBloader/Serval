@@ -64,14 +64,14 @@ public enum DiagnosticCode: String, Sendable {
     case hostBusy = "SES-030"
     /// The start attempt failed.
     case startFailed = "SES-040"
-    /// The on-disk session-key archive could not be read or written.
+    /// The on-disk list of open sessions could not be read or written.
     ///
-    /// `SessionKeyStore` is what lets a relaunched Serval rejoin the session a
-    /// crash left running on the host, so a failing archive does not break any
+    /// `OpenSessionStore` is what lets a relaunched Serval rejoin the session a
+    /// crash left running on the host, so a failing list does not break any
     /// stream, it only makes the next unexpected exit unresumable. App scope:
-    /// the archive is durable state, and its erase runs after the session log
+    /// the list is durable state, and its erase runs after the session log
     /// has closed.
-    case sessionKeyStoreFailed = "SES-050"
+    case openSessionStoreFailed = "SES-050"
     /// A second start arrived while one was still in flight and was refused.
     /// Its own code because a duplicate start is otherwise invisible:
     /// ``sessionStart`` is emitted on every connect, reconnects included, so
@@ -446,7 +446,7 @@ public enum DiagnosticCode: String, Sendable {
         case .launched,
              .sessionSummary,
              .duplicateStartRefused,
-             .sessionKeyStoreFailed,
+             .openSessionStoreFailed,
              .sessionSummaryStoreFailed,
              .hdrNegotiation,
              .addressResolutionFailed,

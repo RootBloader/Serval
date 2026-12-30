@@ -140,7 +140,7 @@ tape's header gives the same answer as `unsyncedEvents`, 1 or 0.
 
 | Code | Condition | Emitted by | Scope |
 |---|---|---|---|
-| `SES-004` | The attempt began: size, rate, bitrate, scope, `display=<name> (<window\|pinned\|fallback>)`, resume, key source | `StreamController.openSessionLog` | session |
+| `SES-004` | The attempt began: size, rate, bitrate, scope, `display=<name> (<window\|pinned\|fallback>)`, resume, whether it was recovered from disk | `StreamController.openSessionLog` | session |
 | `SES-001` | Streaming, with ms since the launch request | `StreamController.startSamplingStatistics` | session |
 | `SES-002` | Stopped here, with why; also a launch answered after Stop, whose session is closed | `StreamController.stop`, `.closeLateSession`, `.watchForSleep` | session |
 | `SES-003` | Measurement summary (also copied into the session log) | `StreamController.logSessionSummary` | app |
@@ -150,13 +150,13 @@ tape's header gives the same answer as `unsyncedEvents`, 1 or 0.
 | `SES-020` | The host ended the stream, it stopped answering, or the connection failed at a stage | `StreamController.handle`, `.terminated` and `.stageFailed` | session |
 | `SES-030` | The host still reports a session after cancel, or stopped answering while it closed | `StreamController.waitForHostToBecomeIdle`, `.start` | session |
 | `SES-040` | The start failed, with ms since the request; or no address answered | `StreamController.start`, `.begin` | session |
-| `SES-050` | `session-keys.json` could not be read or written | `SessionKeyStore` | app |
+| `SES-050` | `open-sessions.json` could not be read or written | `OpenSessionStore` | app |
 | `SES-060` | A Connect arrived while another was still connecting | `AppModel.stream(on:)` | app |
 | `SES-070` | `session-summary.json` could not be read or written | `SessionSummaryStore` | app |
 
-`session-keys.json` (beside `hosts.json`) holds each host's launch key so a
-relaunch after a crash can rejoin the session; such a resume says "key
-recovered from disk" in `SES-004`. `session-summary.json` is the latest
+`open-sessions.json` (beside `hosts.json`) lists the hosts holding a session
+this Mac started, so a relaunch after a crash can rejoin it; such a resume says
+"recovered from disk" in `SES-004`. `session-summary.json` is the latest
 attempt's outcome, ending and summary, read by Get Diagnostics' Latest
 attempt summary; it survives a relaunch and covers failed connects.
 

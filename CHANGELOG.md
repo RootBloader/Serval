@@ -16,6 +16,8 @@ What changes in each version of Serval, newest first.
 - The stream's encryption key stays out of the logs. When a PC didn't answer a request to start or resume a stream, Serval logged the whole request address, & that address holds the key. It went to `serval.log` & the Mac's system log.
 - A PC can't fill this Mac's memory with one reply. Serval used to hold whatever arrived. It now stops at 256 KB for most requests, 1 MB for host settings, the size asked for on a file range or a copied image, & 256 MB for the file list of a copied folder.
 - Serval doesn't follow redirects from a PC. Caracal never sends one, & following it could've repeated an upload to another address.
+- Reconnecting to a running session uses a new encryption key. Serval sent the old key again while the message counters restarted at 0, so keystrokes & other control messages from both connections were encrypted with the same key & counter values. Anyone who recorded both could work out parts of what was sent.
+- Session keys aren't saved to disk any more. Serval kept each PC's key in `session-keys.json` so it could rejoin a session after a crash. It now keeps only which PCs have one open, & deletes the old file.
 
 ## [1.13.1] - 2026-12-29
 

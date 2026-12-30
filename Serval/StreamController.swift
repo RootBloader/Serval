@@ -654,16 +654,17 @@ final class StreamController {
     /// connection on top of the one already in flight, and those raced each
     /// other through launch, cancel and the core's single-connection slot.
     private var isAttempting = false
-    /// The key the host's current session was started with, so a reconnect can
-    /// rejoin it instead of replacing the session.
-    private var sessionKey: RemoteInputKey?
-    /// The same key on disk, one entry per host. This copy is for the *next*
+    /// Whether the host is holding a session this controller started, so a
+    /// reconnect can rejoin it instead of replacing the session.
+    private var holdsSession = false
+    /// The same on disk, one entry per host. This copy is for the *next*
     /// process: an unexpected exit, a crash, a force-quit, a kill, takes
-    /// ``sessionKey`` with it while the host keeps the session, and the entry
+    /// ``holdsSession`` with it while the host keeps the session, and the entry
     /// written here is what lets the relaunched app rejoin that session
     /// instead of stopping it and starting over. Written beside every
     /// successful launch, erased on every deliberate end.
-    private let sessionKeys = SessionKeyStore()
+    private let openSessions = OpenSessionStore()
+    private var connectionKeys = ConnectionKeys()
     private var lastFrameCount = 0
     private var lastSubmittedCount = 0
     private var lastSampleTime = ContinuousClock.now
@@ -1021,45 +1022,37 @@ final class StreamController {
         if userRequestedEnd { return }
         let sessionActive = info?.sessionActive ?? false
         if info != nil {
-            let heldKey = sessionKey != nil ? "memory"
-                : (await sessionKeys.key(for: host.id) != nil ? "disk" : "none")
+            let known = holdsSession ? "memory"
+                : (await openSessions.contains(host.id) ? "disk" : "no")
             let plan = !sessionActive ? "launching fresh"
-                : (heldKey == "none" ? "stopping it, then launching fresh" : "resuming")
+                : (known == "no" ? "stopping it, then launching fresh" : "resuming")
             ServalLog.event(.hostRequest,
                             "serverinfo answered in \(Self.milliseconds(since: asked)) ms: "
-                            + "session active=\(sessionActive), key=\(heldKey); \(plan)")
+                            + "session active=\(sessionActive), started here=\(known); \(plan)")
         }
 
-        // The host answered and is holding nothing, so no key can rejoin
-        // anything: drop whatever an earlier launch wrote down. Only on an
+        // The host answered and is holding nothing, so there is nothing to
+        // rejoin: drop whatever an earlier launch wrote down. Only on an
         // answer. A host that did not answer may be asleep with its session
-        // intact, and that key is the one most worth keeping.
+        // intact, and that entry is the one most worth keeping.
         if info != nil, !sessionActive {
-            await sessionKeys.forget(for: host.id)
+            await openSessions.forget(host.id)
         }
 
-        // Resume only when the host is holding a session started with a key
-        // this client still has.
-        //
-        // RTSP is encrypted with `remoteInputAesKey`, which is the `rikey` the
-        // launch carried, and the core decrypts every response with it. Joining
-        // a session started under a key we do not have can only produce
-        // "Failed to decrypt RTSP response", which is the loop this got stuck
-        // in. A session whose key cannot be found gets stopped first.
-        if sessionActive, let key = sessionKey {
-            await start(resuming: true, key: key)
+        // Resume only a session this Mac started. The host would accept a
+        // resume into any of them, whoever is streaming it, so one this Mac
+        // doesn't know is stopped first.
+        if sessionActive, holdsSession {
+            await start(resuming: true)
             return
         }
 
-        // No key in memory, but a previous launch wrote one down before it
-        // died: an unexpected quit, a crash, or a kill mid-stream. Rejoin the
-        // session rather than replacing it, which is both faster and keeps
-        // whatever the host's desktop has open. A key that turns out to be
-        // stale, the session actually belonging to another client, fails one
-        // connect; that failure runs through `abandonAttempt`, which erases
-        // the key and stops the session, so the attempt after starts clean.
-        if sessionActive, let key = await sessionKeys.key(for: host.id) {
-            await start(resuming: true, key: key, keyRecoveredFromDisk: true)
+        // Nothing in memory, but a previous launch wrote this host down before
+        // it died: an unexpected quit, a crash, or a kill mid-stream. Rejoin
+        // the session rather than replacing it, which is both faster and keeps
+        // whatever the host's desktop has open.
+        if sessionActive, await openSessions.contains(host.id) {
+            await start(resuming: true, recoveredFromDisk: true)
             return
         }
 
@@ -1078,12 +1071,12 @@ final class StreamController {
             await waitForHostToBecomeIdle()
             if userRequestedEnd { return }
         }
-        await start(resuming: false, key: .random())
+        await start(resuming: false)
     }
 
     private func play(_ clip: StreamClip) async {
         guard !userRequestedEnd else { return }
-        openSessionLog(resuming: false, keyRecoveredFromDisk: false)
+        openSessionLog(resuming: false, recoveredFromDisk: false)
         phase = .connecting("Starting Clip")
         observeEvents()
         do {
@@ -1117,12 +1110,11 @@ final class StreamController {
             + elapsed.components.attoseconds / 1_000_000_000_000_000)
     }
 
-    private func start(resuming: Bool, key: RemoteInputKey,
-                       keyRecoveredFromDisk: Bool = false) async {
-        // The last gap before the host is asked for anything; the key lookups
+    private func start(resuming: Bool, recoveredFromDisk: Bool = false) async {
+        // The last gap before the host is asked for anything; the store lookups
         // that precede this are actor hops a Stop can land in.
         guard !userRequestedEnd else { return }
-        openSessionLog(resuming: resuming, keyRecoveredFromDisk: keyRecoveredFromDisk)
+        openSessionLog(resuming: resuming, recoveredFromDisk: recoveredFromDisk)
         phase = .connecting(resuming ? "Reconnecting to \(host.name)" : "Starting Desktop")
         suppressAWDLWhileConnecting()
 
@@ -1142,6 +1134,7 @@ final class StreamController {
             if let whiteLevel {
                 ServalLog.event(.hdrWhite, whiteLevel.logLine)
             }
+            let key = connectionKeys.next()
             let request = LaunchRequest(settings: settings, remoteInputKey: key,
                                         optimizeGameSettings: true,
                                         sdrWhiteLevelNits: whiteLevel?.nits,
@@ -1162,15 +1155,13 @@ final class StreamController {
                 return
             }
 
-            // The host is holding a session under this key from here on,
-            // whatever happens next, so both copies are taken now, before
-            // anything else can fail. The memory copy is what lets this
-            // controller's own reconnect resume the session rather than
-            // replace it (the host decrypts RTSP with this key); the disk
-            // copy is what lets the process after an unexpected exit do the
-            // same.
-            sessionKey = key
-            await sessionKeys.remember(key, for: host.id)
+            // The host is holding this session from here on, whatever happens
+            // next, so both notes are made now, before anything else can fail.
+            // The one in memory lets this controller's own reconnect resume
+            // the session rather than replace it; the one on disk lets the
+            // process after an unexpected exit do the same.
+            holdsSession = true
+            await openSessions.remember(host.id)
 
             phase = .connecting("Connecting to \(host.name)")
             let info = try await client.serverInfo()
@@ -1190,6 +1181,7 @@ final class StreamController {
                                       serverCodecModeSupport: info.serverCodecModeSupport)
 
             observeEvents()
+            connectionKeys.markUsed()
             try await session.start(target: target, settings: settings, remoteInputKey: key)
         } catch {
             // Stop interrupts a connect still inside `LiStartConnection`, and
@@ -1214,14 +1206,13 @@ final class StreamController {
                               + "\(Self.milliseconds(since: requestStarted)) ms: "
                               + "\(message) [\(String(describing: error))]")
             // A host that never answered has not changed: whatever session it
-            // holds, and whatever key that session was built on, are as they
-            // were, and a cancel could not reach it either. Keep the key, so
-            // the attempt after the host comes back, from this process or the
-            // next one, can still rejoin. Erasing it here is what used to turn
-            // one unanswered moment, a sleeping PC, a Reconnect clicked too
-            // early, into stopping the session and starting over. Every other
-            // failure is the host talking, and keeps the abandon path: the
-            // session is stopped and the key erased with it.
+            // holds is as it was, and a cancel could not reach it either. Keep
+            // the note of it, so the attempt after the host comes back, from
+            // this process or the next one, can still rejoin. Erasing it here
+            // is what used to turn one unanswered moment, a sleeping PC, a
+            // Reconnect clicked too early, into stopping the session and
+            // starting over. Every other failure is the host talking, and
+            // keeps the abandon path: the session is stopped and forgotten.
             var hostNeverAnswered = false
             if case NvHTTPError.unreachable = error { hostNeverAnswered = true }
             finish(with: StreamEnding(
@@ -1275,7 +1266,7 @@ final class StreamController {
                 // below never lands on the host: the next launch must start
                 // fresh, not rejoin a session the user chose to close. This
                 // is the one place the erase precedes the outcome on purpose.
-                await sessionKeys.forget(for: host.id)
+                await openSessions.forget(host.id)
                 await closeHostSession()
             }
         }
@@ -1330,14 +1321,14 @@ final class StreamController {
     ///
     /// A stop's cancel gives up at its 1.5-second deadline, so it never reaches
     /// a host that has not finished TLS by then. The launch can still answer
-    /// after that, and carrying on would write the key back to disk, start the
+    /// after that, and carrying on would write the host back to disk, start the
     /// core, and drop it at once. The host would keep Desktop running until its
     /// ping timeout ten seconds on, and the next Reconnect could resume into
     /// that session just as the host stopped it. The host has only just
     /// answered, so a cancel sent now reaches it.
     private func closeLateSession() async {
-        sessionKey = nil
-        await sessionKeys.forget(for: host.id)
+        holdsSession = false
+        await openSessions.forget(host.id)
         ServalLog.event(.sessionEnd,
                         "\(host.name) answered after the start was stopped; closing the session it opened")
         await closeHostSession()
@@ -1437,20 +1428,18 @@ final class StreamController {
                                  canReconnect: true,
                                  code: DiagnosticCode.terminated.rawValue))
                 await teardown()
-                // The host closed the session, so the session and the key it
-                // was built on are dead. Clearing the key is what makes
+                // The host closed the session. Forgetting it is what makes
                 // Reconnect start fresh instead of trying to resume a session
                 // that no longer exists. Without this, logging in on the host
                 // (which ends the stream and switches the Windows session, yet
                 // still reports a session active) sent begin() down the
-                // resume path with a stale key, straight into the "Failed to
-                // decrypt RTSP response" loop this key guards against: Reconnect
-                // hung, and the host looked unreachable afterward. A transient
-                // drop is an error, not graceful, so it keeps its key and still
-                // resumes. Both copies go: the disk one would otherwise hand
-                // this same dead key to the next launch of the app.
-                sessionKey = nil
-                await sessionKeys.forget(for: host.id)
+                // resume path: Reconnect hung, and the host looked unreachable
+                // afterward. A transient drop is an error, not graceful, so it
+                // is remembered and still resumes. Both notes go: the disk one
+                // would otherwise send the next launch of the app down the same
+                // path.
+                holdsSession = false
+                await openSessions.forget(host.id)
                 ServalLog.event(.terminated, "The stream ended: \(host.name) closed the session")
             case .error(let code, let message):
                 ServalLog.failure(.terminated,
@@ -1565,9 +1554,9 @@ final class StreamController {
     }
 
     /// - Parameter keepingSession: the failure never reached the host, so the
-    ///   session it may be holding, and the keys that can rejoin it, are left
-    ///   exactly as they are: local teardown only. False abandons, which stops
-    ///   the host's session and erases both keys.
+    ///   session it may be holding, and the notes that let this Mac rejoin it,
+    ///   are left exactly as they are: local teardown only. False abandons,
+    ///   which stops the host's session and erases both notes.
     private func finish(with ending: StreamEnding, keepingSession: Bool = false) {
         end(ending)
         Task { [weak self] in
@@ -1581,11 +1570,10 @@ final class StreamController {
 
     /// Tears down locally *and* tells the host to drop the session.
     ///
-    /// A connect that never reached `.streaming` leaves Sunshine holding an
-    /// desktop session, and the key that session was built on dies with
-    /// the attempt. Leaving it there is what the next launch collides with:
-    /// an active-session response, followed by a resume that
-    /// cannot decrypt anything.
+    /// A connect that never reached `.streaming` can leave the host waiting for
+    /// it for up to 10 seconds. The next launch or resume in that time would be
+    /// ignored, and its connection decrypted with this attempt's key. A cancel
+    /// clears it.
     ///
     /// The cancel is presumptive for the same reason ``closeHostSession``'s is,
     /// and more so: this runs precisely when the host has stopped answering,
@@ -1595,10 +1583,10 @@ final class StreamController {
     /// connect to a sleeping PC failed.
     private func abandonAttempt() async {
         await teardown()
-        sessionKey = nil
+        holdsSession = false
         // The disk copy goes too: the session it names is being stopped on
         // the line below, and a later launch must not try to rejoin it.
-        await sessionKeys.forget(for: host.id)
+        await openSessions.forget(host.id)
         await closeHostSession()
     }
 
@@ -2571,7 +2559,7 @@ final class StreamController {
     ///
     /// One file per attempt, so a reconnect gets its own and the two can be read
     /// apart.
-    private func openSessionLog(resuming: Bool, keyRecoveredFromDisk: Bool) {
+    private func openSessionLog(resuming: Bool, recoveredFromDisk: Bool) {
         diagnostics?.close()
         // One durable summary record per attempt, opened here for the same
         // reason the session log is: a connect that fails before streaming is
@@ -2587,15 +2575,15 @@ final class StreamController {
                                         settings: settings,
                                         scope: String(describing: networkScope),
                                         profiling: profiling)
-        // "key recovered from disk" marks a resume no living controller asked
-        // for: the key came from `SessionKeyStore`, so the launch before this
-        // one died without ending its session.
+        // "recovered from disk" marks a resume no living controller asked for:
+        // the host was in `OpenSessionStore`, so the launch before this one
+        // died without ending its session.
         ServalLog.event(.sessionStarting,
                         "\(resuming ? "resuming" : "starting") Desktop on \(host.name), "
                         + "\(settings.width)x\(settings.height)@\(settings.fps) at "
                         + "\(settings.bitrateKbps / 1000) Mbps, \(networkScope)"
                         + ", display=\(display.logName)"
-                        + (keyRecoveredFromDisk ? ", key recovered from disk" : "")
+                        + (recoveredFromDisk ? ", recovered from disk" : "")
                         + (profiling ? ", profiling on" : ""))
     }
 
