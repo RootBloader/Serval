@@ -177,7 +177,8 @@ public struct NvHTTPClient: Sendable {
     /// GET /config: the Caracal host's settings schema, current values, and
     /// version token over the paired channel.
     public func hostConfig() async throws -> HostConfigDocument {
-        let (data, http) = try await get(path: "config", secure: true)
+        let (data, http) = try await get(path: "config", secure: true,
+                                         limit: ReplyLimit.settings)
         guard http.statusCode == 200 else {
             throw NvHTTPError.serverError(code: http.statusCode, message: nil)
         }
@@ -383,7 +384,8 @@ public struct NvHTTPClient: Sendable {
     /// application can open.
     public func getClipboardBlob(id: String, byteCount: UInt64) async throws -> Data {
         let (data, http) = try await clipboardBlobRequest(
-            method: "GET", body: nil, query: [URLQueryItem(name: "id", value: id)])
+            method: "GET", body: nil, query: [URLQueryItem(name: "id", value: id)],
+            limit: Int(min(byteCount, UInt64(ClipboardProtocol.maxRichBytes))))
         try Self.mapClipboardStatus(http.statusCode)
         guard UInt64(data.count) == byteCount else {
             throw ClipboardTransportError.invalidPayload
@@ -393,8 +395,9 @@ public struct NvHTTPClient: Sendable {
 
     /// The blob routes, on the bulk session so an image never queues behind
     /// the long poll or the other way round.
-    private func clipboardBlobRequest(method: String, body: Data?,
-                                      query: [URLQueryItem]) async throws -> (Data, HTTPURLResponse) {
+    private func clipboardBlobRequest(
+        method: String, body: Data?, query: [URLQueryItem], limit: Int = ReplyLimit.standard
+    ) async throws -> (Data, HTTPURLResponse) {
         var components = URLComponents()
         components.scheme = "https"
         components.host = Self.urlHost(address.host)
@@ -414,7 +417,7 @@ public struct NvHTTPClient: Sendable {
             request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         }
         do {
-            let (data, response) = try await transport.bulkSession.data(for: request)
+            let (data, response) = try await transport.bulkSession.reply(to: request, limit: limit)
             guard let http = response as? HTTPURLResponse else {
                 throw ClipboardTransportError.unreachable
             }
@@ -443,7 +446,8 @@ public struct NvHTTPClient: Sendable {
     private func clipboardGet(path: String, query: [URLQueryItem],
                               timeout: TimeInterval) async throws -> (Data, HTTPURLResponse) {
         do {
-            return try await get(path: path, secure: true, query: query, timeout: timeout)
+            return try await get(path: path, secure: true, query: query, timeout: timeout,
+                                 limit: ReplyLimit.clipboardEvent)
         } catch {
             throw Self.clipboardFailure(error)
         }
@@ -467,6 +471,9 @@ public struct NvHTTPClient: Sendable {
     private static func clipboardFailure(_ error: any Error) -> any Error {
         if Task.isCancelled { return CancellationError() }
         if error is CancellationError { return error }
+        // The host answered, with something that can't be the item it named.
+        if error is ReplyTooLarge { return ClipboardTransportError.invalidPayload }
+        if case NvHTTPError.replyTooLarge = error { return ClipboardTransportError.invalidPayload }
         return ClipboardTransportError.unreachable
     }
 
@@ -488,7 +495,8 @@ public struct NvHTTPClient: Sendable {
         let body = try JSONSerialization.data(withJSONObject: ["name": name, "entries": listed])
         let (data, http) = try await crateRequest(method: "POST", path: CrateProtocol.offerPath,
                                                   body: body, contentType: "application/json",
-                                                  timeout: NvHTTPClient.defaultTimeout)
+                                                  timeout: NvHTTPClient.defaultTimeout,
+                                                  limit: ReplyLimit.manifest(entries: entries.count))
         try Self.mapCrateOfferStatus(http.statusCode, data)
         return try CrateOffer.decode(data)
     }
@@ -527,7 +535,7 @@ public struct NvHTTPClient: Sendable {
             query: [URLQueryItem(name: "id", value: id),
                     URLQueryItem(name: "offset", value: String(offset)),
                     URLQueryItem(name: "length", value: String(length))],
-            timeout: CrateProtocol.rangeTimeout)
+            timeout: CrateProtocol.rangeTimeout, limit: length)
         try Self.mapCrateStatus(http.statusCode)
         return data
     }
@@ -630,7 +638,8 @@ public struct NvHTTPClient: Sendable {
     private func crateRequest(method: String, path: String, body: Data?,
                               contentType: String?,
                               query: [URLQueryItem] = [],
-                              timeout: TimeInterval) async throws -> (Data, HTTPURLResponse) {
+                              timeout: TimeInterval,
+                              limit: Int = ReplyLimit.standard) async throws -> (Data, HTTPURLResponse) {
         var components = URLComponents()
         components.scheme = "https"
         components.host = Self.urlHost(address.host)
@@ -650,7 +659,7 @@ public struct NvHTTPClient: Sendable {
             request.setValue(contentType, forHTTPHeaderField: "Content-Type")
         }
         do {
-            let (data, response) = try await transport.bulkSession.data(for: request)
+            let (data, response) = try await transport.bulkSession.reply(to: request, limit: limit)
             guard let http = response as? HTTPURLResponse else {
                 Self.logCrateFailure(method, path, query, "answer was not HTTP")
                 throw CrateError.malformedResponse
@@ -663,6 +672,9 @@ public struct NvHTTPClient: Sendable {
             return (data, http)
         } catch let error as CrateError {
             throw error
+        } catch let error as ReplyTooLarge {
+            Self.logCrateFailure(method, path, query, "answer passed \(error.limit) bytes")
+            throw CrateError.malformedResponse
         } catch {
             if Task.isCancelled { throw CancellationError() }
             // The operating system's own words, kept whole. A URLError's code
@@ -701,7 +713,8 @@ public struct NvHTTPClient: Sendable {
         request.httpBody = body
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         do {
-            let (data, response) = try await transport.session.data(for: request)
+            let (data, response) = try await transport.session.reply(to: request,
+                                                                     limit: ReplyLimit.standard)
             guard let http = response as? HTTPURLResponse else {
                 throw NvHTTPError.malformedResponse
             }
@@ -718,7 +731,8 @@ public struct NvHTTPClient: Sendable {
 
     private func get(path: String, secure: Bool,
                      query: [URLQueryItem] = [],
-                     timeout: TimeInterval = defaultTimeout) async throws -> (Data, HTTPURLResponse) {
+                     timeout: TimeInterval = defaultTimeout,
+                     limit: Int = ReplyLimit.standard) async throws -> (Data, HTTPURLResponse) {
         var components = URLComponents()
         components.scheme = "https"
         components.host = Self.urlHost(address.host)
@@ -732,8 +746,8 @@ public struct NvHTTPClient: Sendable {
             throw NvHTTPError.unreachable(underlying: URLError(.badURL))
         }
         do {
-            let (data, response) = try await transport.session.data(
-                for: URLRequest(url: url, timeoutInterval: timeout)
+            let (data, response) = try await transport.session.reply(
+                to: URLRequest(url: url, timeoutInterval: timeout), limit: limit
             )
             guard let http = response as? HTTPURLResponse else {
                 throw NvHTTPError.malformedResponse
@@ -758,6 +772,7 @@ public struct NvHTTPClient: Sendable {
     /// "unreachable" sends somebody to look at a host that is serving fine.
     private func transportFailure(_ error: any Error) -> NvHTTPError {
         if transport.didRejectPin { return .certificateRejected }
+        if let error = error as? ReplyTooLarge { return .replyTooLarge(limit: error.limit) }
         return .unreachable(underlying: Self.withoutRequestURL(error))
     }
 
@@ -908,7 +923,7 @@ private final class NvHTTPTransport: Sendable {
 
 /// Session delegate answering the two TLS challenges GameStream needs:
 /// trust the pinned self-signed host certificate, and present the client
-/// identity minted at pairing. Sendable: final, immutable Sendable stored
+/// identity minted at pairing. It also refuses redirects. Sendable: final, immutable Sendable stored
 /// properties, NSObject superclass.
 private final class NvHTTPTransportDelegate: NSObject, URLSessionTaskDelegate, Sendable {
     private let credentials: (any TLSCredentialProviding)?
@@ -944,6 +959,14 @@ private final class NvHTTPTransportDelegate: NSObject, URLSessionTaskDelegate, S
                     didReceive challenge: URLAuthenticationChallenge) async
         -> (URLSession.AuthChallengeDisposition, URLCredential?) {
         handle(challenge)
+    }
+
+    /// Caracal sends no redirects, and a 307 or 308 would repeat an upload to
+    /// whatever address it named. The 3xx itself is handed back as the reply.
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest) async -> URLRequest? {
+        nil
     }
 
     private func handle(_ challenge: URLAuthenticationChallenge)

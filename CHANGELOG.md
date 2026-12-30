@@ -14,6 +14,8 @@ What changes in each version of Serval, newest first.
 - Dragging the sidebar wider or narrower resizes the host list & the page with it. Both kept their old widths, so a wider sidebar had a gap beside the list & pushed the page past the window's right edge, until the window itself was resized.
 - The Pair & End Stream button changes width smoothly. It jumped from 85 to 128 points in one frame while its words & icon were still fading. All three now move together over 0.3 seconds, & the old word is gone before the new one shows.
 - The stream's encryption key stays out of the logs. When a PC didn't answer a request to start or resume a stream, Serval logged the whole request address, & that address holds the key. It went to `serval.log` & the Mac's system log.
+- A PC can't fill this Mac's memory with one reply. Serval used to hold whatever arrived. It now stops at 256 KB for most requests, 1 MB for host settings, the size asked for on a file range or a copied image, & 256 MB for the file list of a copied folder.
+- Serval doesn't follow redirects from a PC. Caracal never sends one, & following it could've repeated an upload to another address.
 
 ## [1.13.1] - 2026-12-29
 

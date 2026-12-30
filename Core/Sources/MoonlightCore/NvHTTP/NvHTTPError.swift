@@ -19,6 +19,10 @@ public enum NvHTTPError: Error {
     /// The body was not the XML (or asset payload) the endpoint promises.
     case malformedResponse
 
+    /// The reply ran past the most this request accepts, in bytes, and was
+    /// dropped there.
+    case replyTooLarge(limit: Int)
+
     /// The host answered status 401: this client is not paired.
     case unpaired
 

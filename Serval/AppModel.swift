@@ -1731,7 +1731,7 @@ final class AppModel {
             return "\(host) answered, but with a certificate that is not the one Serval pinned. Pair with it again."
         case .incompatibleHost(let spoken, let needed):
             return "\(host) is running a different version of Caracal: it speaks protocol \(spoken.map(String.init) ?? "none") and Serval needs \(needed)."
-        case .malformedResponse, .unpaired:
+        case .malformedResponse, .replyTooLarge, .unpaired:
             return "\(host) sent a reply Serval could not read. That address may belong to something other than a Caracal host."
         }
     }
@@ -2211,7 +2211,7 @@ final class AppModel {
             return "\(host) answered, but with a certificate that is not the one Serval pinned. Remove the host and add it again to pair with its new identity."
         case .incompatibleHost(let spoken, let needed):
             return "\(host) is running a different version of Caracal: it speaks protocol \(spoken.map(String.init) ?? "none") and Serval needs \(needed)."
-        case .malformedResponse, .unpaired:
+        case .malformedResponse, .replyTooLarge, .unpaired:
             return "\(host) did not identify itself as a compatible Caracal host."
         }
     }
@@ -2551,7 +2551,7 @@ final class AppModel {
                 return "\(name) did not answer on port \(host.port). Check that the machine is awake, that Caracal is running, and that the address is right."
             case .unpaired:
                 return "\(name) does not recognize this copy of Serval. Pair with it again."
-            case .malformedResponse:
+            case .malformedResponse, .replyTooLarge:
                 return "\(name) sent a reply Serval could not read."
             case .incompatibleHost(let spoken, let needed):
                 return "\(name) is running a different version of Caracal: it speaks protocol \(spoken.map(String.init) ?? "none") and Serval needs \(needed). Update whichever side is behind."
