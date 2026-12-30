@@ -4,6 +4,8 @@ What changes in each version of Serval, newest first.
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-12-29
+
 - Serval has a new look, Serval Black: graphite with gold. The app icon is a closer crop of the cat, drawn in gold. Buttons, switches & selections are gold instead of orange. The selected host keeps its status color, on a small dark disc.
 - Warnings no longer look like ordinary controls. They were orange beside an orange accent, & are now coral. Errors are pink-red, & progress is blue.
 - The connecting picture is redrawn as three layers of soft, coat-like spots. They turn slowly in opposite directions while long waves pass through them, at one steady speed. Each connection step speeds the whole picture up for about a second, & steps that arrive together don't add up. The spots are laid out differently for every stream. Reduce Motion still holds the picture still.
