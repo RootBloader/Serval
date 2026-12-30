@@ -1,42 +1,137 @@
 {
-  "fill" : {
-    "linear-gradient" : [
-      "srgb:0.20392,0.19608,0.22745,1.00000",
+  "fill": {
+    "linear-gradient": [
+      "srgb:0.14902,0.14902,0.18039,1.00000",
       "srgb:0.05098,0.05098,0.06275,1.00000"
     ]
   },
-  "groups" : [
+  "groups": [
     {
-      "layers" : [
+      "layers": [
         {
-          "image-name" : "Serval Outline Simple Thick Transparent.png",
-          "name" : "Serval Outline Simple Thick Transparent",
-          "position" : {
-            "scale" : 1.04,
-            "translation-in-points" : [
-              8,
-              158
-            ]
-          },
-          "fill" : {
-            "solid" : "srgb:0.91373,0.70588,0.29804,1.00000"
-          }
+          "image-name": "Face gold.svg",
+          "name": "Face gold",
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "srgb:0.91373,0.70588,0.29804,1.00000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:1.00000,1.00000,1.00000,1.00000"
+              }
+            }
+          ]
+        },
+        {
+          "image-name": "Head.svg",
+          "name": "Head",
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "srgb:0.91373,0.70588,0.29804,1.00000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:1.00000,1.00000,1.00000,1.00000"
+              }
+            }
+          ]
         }
       ],
-      "shadow" : {
-        "kind" : "neutral",
-        "opacity" : 0.5
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
       },
-      "translucency" : {
-        "enabled" : true,
-        "value" : 0.3
+      "translucency": {
+        "enabled": false,
+        "value": 0.3
+      }
+    },
+    {
+      "layers": [
+        {
+          "image-name": "Far ear.svg",
+          "name": "Far ear",
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "srgb:0.47843,0.29020,0.11765,1.00000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:0.62000,0.62000,0.62000,1.00000"
+              }
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.3
+      }
+    },
+    {
+      "layers": [
+        {
+          "image-name": "Spots.svg",
+          "name": "Spots",
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "srgb:0.05098,0.05098,0.06275,1.00000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:0.20000,0.20000,0.20000,1.00000"
+              }
+            }
+          ]
+        },
+        {
+          "image-name": "Neck.svg",
+          "name": "Neck",
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "srgb:0.47843,0.29020,0.11765,1.00000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:0.36000,0.36000,0.36000,1.00000"
+              }
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.3
       }
     }
   ],
-  "supported-platforms" : {
-    "circles" : [
+  "supported-platforms": {
+    "circles": [
       "watchOS"
     ],
-    "squares" : "shared"
+    "squares": "shared"
   }
 }

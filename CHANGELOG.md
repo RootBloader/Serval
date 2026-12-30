@@ -16,6 +16,7 @@ What changes in each version of Serval, newest first.
 - Discovery recovers by itself when macOS restarts its Bonjour service or Local Network access is turned on. With that access off, an empty list says so & links to the setting, instead of "Looking for hosts" forever.
 - A PC under Not answering can be selected to see what to check, & hidden from its right-click menu until it answers. The explanation was cut off in the sidebar.
 - The selected host's status dot no longer sits on a dark disc, & the green for a ready host matches the green button on a macOS window.
+- The app icon is a solid gold serval with a full face, in place of the thin line drawing. The lines ran together at small Dock & Finder sizes.
 
 ## [1.12.0] - 2026-12-29
 
