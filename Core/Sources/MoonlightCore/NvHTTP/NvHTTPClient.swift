@@ -710,8 +710,9 @@ public struct NvHTTPClient: Sendable {
         } catch let error as NvHTTPError {
             throw error
         } catch {
-            recorder?.record(request: url, status: nil, body: nil, failure: String(describing: error))
-            throw transportFailure(error)
+            let failure = transportFailure(error)
+            recorder?.record(request: url, status: nil, body: nil, failure: String(describing: failure))
+            throw failure
         }
     }
 
@@ -742,8 +743,9 @@ public struct NvHTTPClient: Sendable {
         } catch let error as NvHTTPError {
             throw error
         } catch {
-            recorder?.record(request: url, status: nil, body: nil, failure: String(describing: error))
-            throw transportFailure(error)
+            let failure = transportFailure(error)
+            recorder?.record(request: url, status: nil, body: nil, failure: String(describing: failure))
+            throw failure
         }
     }
 
@@ -756,7 +758,23 @@ public struct NvHTTPClient: Sendable {
     /// "unreachable" sends somebody to look at a host that is serving fine.
     private func transportFailure(_ error: any Error) -> NvHTTPError {
         if transport.didRejectPin { return .certificateRejected }
-        return .unreachable(underlying: error)
+        return .unreachable(underlying: Self.withoutRequestURL(error))
+    }
+
+    /// The same failure, minus the request it came from.
+    ///
+    /// URLSession puts the whole URL in `userInfo`, more than once, and the
+    /// query on `/launch` and `/resume` holds the stream key. These errors end
+    /// up in the logs, so only the code, the sentence and the socket's own
+    /// error numbers are copied across. The result still casts to `URLError`.
+    private static func withoutRequestURL(_ error: any Error) -> any Error {
+        if error is CancellationError { return error }
+        let original = error as NSError
+        var userInfo: [String: Any] = [NSLocalizedDescriptionKey: original.localizedDescription]
+        for key in ["_kCFStreamErrorDomainKey", "_kCFStreamErrorCodeKey"] {
+            userInfo[key] = original.userInfo[key] as? Int
+        }
+        return NSError(domain: original.domain, code: original.code, userInfo: userInfo)
     }
 
     /// A fresh per-request nonce, in moonlight's format: the raw 16 bytes as
