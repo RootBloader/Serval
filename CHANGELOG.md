@@ -7,6 +7,7 @@ What changes in each version of Serval, newest first.
 - More failures use pink-red, the error color. A dropped stream or a failed connect had a plain white icon, a host list that wouldn't load had a gray one, & failed pairing, Add Host, Jumpstart, paste & host settings errors used the coral meant for warnings.
 - Turning Caracal Chat on or muting it shows a blue icon. It was coral, as if something had gone wrong.
 - The message on a stopped stream is shown in full. It was cut off after two lines, which hid the end of the sentence about reconnecting.
+- The bar under Hold ⌘W & Hold ⌘Q can't get stuck at full. Its countdown could be dropped before the bar was on screen, which left it full for the whole 1.5 seconds. It now starts once the bar is in the window, & picks up at the right place if it's interrupted.
 
 ## [1.13.0] - 2026-12-29
 

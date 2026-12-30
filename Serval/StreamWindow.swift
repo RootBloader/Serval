@@ -2273,9 +2273,12 @@ private struct HoldProgressBar: NSViewRepresentable {
     }
 
     final class LayerView: NSView {
+        private static let animationKey = "holdProgress"
+
         private let progressLayer = CALayer()
-        private var animatedStart: TimeInterval?
-        private var animatedDuration: TimeInterval?
+        private var startedAt: TimeInterval?
+        private var duration: TimeInterval = 0
+        private var isCommitted = false
 
         override init(frame frameRect: NSRect) {
             super.init(frame: frameRect)
@@ -2296,34 +2299,51 @@ private struct HoldProgressBar: NSViewRepresentable {
                 ? Color.servalReady : .servalWarning)
                 .withAlphaComponent(0.85).cgColor
 
-            if isCommitted {
-                progressLayer.removeAnimation(forKey: "holdProgress")
-                progressLayer.transform = CATransform3DIdentity
-                animatedStart = startedAt
-                animatedDuration = duration
-                return
+            if self.startedAt != startedAt || self.duration != duration
+                || self.isCommitted != isCommitted {
+                self.startedAt = startedAt
+                self.duration = duration
+                self.isCommitted = isCommitted
+                progressLayer.removeAnimation(forKey: Self.animationKey)
             }
+            showProgress()
+        }
 
-            guard animatedStart != startedAt || animatedDuration != duration else { return }
-            animatedStart = startedAt
-            animatedDuration = duration
-
-            let elapsed = max(0, ProcessInfo.processInfo.systemUptime - startedAt)
+        /// Runs the countdown from wherever the clock says it is.
+        ///
+        /// Only in a window. Core Animation drops an animation whose layer isn't
+        /// in one when a transaction commits, & SwiftUI makes this view before it
+        /// attaches it. The bar then sat at its resting width for the whole hold.
+        /// Joining a window & every layout come back here, so a countdown that
+        /// is missing starts again at the right place.
+        private func showProgress() {
+            guard let startedAt else { return }
             let safeDuration = max(duration, 0.001)
-            let fraction = min(elapsed / safeDuration, 1)
+            let elapsed = max(0, ProcessInfo.processInfo.systemUptime - startedAt)
+            let fraction = isCommitted ? 1 : min(elapsed / safeDuration, 1)
+            guard progressLayer.animation(forKey: Self.animationKey) == nil else { return }
 
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            progressLayer.transform = CATransform3DIdentity
+            progressLayer.transform = CATransform3DMakeScale(fraction, 1, 1)
             CATransaction.commit()
 
-            guard fraction < 1 else { return }
+            guard window != nil, fraction < 1 else { return }
             let animation = CABasicAnimation(keyPath: "transform.scale.x")
             animation.fromValue = fraction
             animation.toValue = 1
             animation.duration = safeDuration * (1 - fraction)
             animation.timingFunction = CAMediaTimingFunction(name: .linear)
-            progressLayer.add(animation, forKey: "holdProgress")
+            // Stays at full once it gets there, because the layer itself rests
+            // at the width it started from.
+            animation.fillMode = .forwards
+            animation.isRemovedOnCompletion = false
+            progressLayer.add(animation, forKey: Self.animationKey)
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            showProgress()
         }
 
         override func layout() {
@@ -2333,6 +2353,7 @@ private struct HoldProgressBar: NSViewRepresentable {
             progressLayer.bounds = bounds
             progressLayer.position = CGPoint(x: 0, y: bounds.midY)
             CATransaction.commit()
+            showProgress()
         }
     }
 }
