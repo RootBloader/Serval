@@ -1,46 +1,6 @@
 import Darwin
 import Foundation
 
-/// What one pass of discovery produced.
-///
-/// Two lists, because a PC that is on the network and a PC this Mac has a
-/// pairing with are not the same thing. `records` is the stored list, brought
-/// up to date with whatever discovery just learned about the machines in it.
-/// `discoverable` is every host Bonjour can see that no stored record accounts
-/// for: ordinary `HostRecord` values, built the same way, but held in memory
-/// only. Nothing writes them to disk, and nothing will until the user pairs
-/// with one, so a laptop seen once on a hotel network does not become a
-/// permanent entry in somebody's host list.
-public struct DiscoveryResult: Sendable, Equatable {
-    /// The stored hosts, after discovery filled in what it knew about them.
-    public var records: [HostRecord]
-
-    /// Hosts on the network that nothing is stored for. Transient.
-    public var discoverable: [HostRecord]
-
-    /// Machines that advertised themselves and then refused every connection.
-    ///
-    /// Deliberately not `HostRecord`s. A record is something the user can
-    /// select, pair, wake and stream from, and all of that needs an address
-    /// these do not have: a failed connection reports the advertised name and
-    /// little else. Minting an address-less record would put a row in the
-    /// sidebar that every one of those actions fails on, and send `refresh` down
-    /// its "no address on record, remove it and add it again by address" path,
-    /// which is the wrong advice for a machine that is plainly on the network.
-    ///
-    /// So they travel as what they are: evidence that something is advertising
-    /// Sunshine and cannot be reached, for the UI to report as a condition of
-    /// the network rather than as a host.
-    public var unresolved: [DiscoveredHost]
-
-    public init(records: [HostRecord], discoverable: [HostRecord],
-                unresolved: [DiscoveredHost] = []) {
-        self.records = records
-        self.discoverable = discoverable
-        self.unresolved = unresolved
-    }
-}
-
 extension HostRecord {
     /// Whether a user-supplied address reaches this record.
     ///
@@ -48,18 +8,16 @@ extension HostRecord {
     /// resolved IP address, not necessarily the `.local` hostname somebody
     /// later types. Literal comparison catches addresses already on the
     /// record; the UUID from a serverinfo reply settles aliases that share no
-    /// string with the advertisement.
+    /// string with the advertisement. It also settles an address this machine
+    /// used to have, which the router has since given to another one.
     public func matches(address: String, serverInfo: ServerInfo? = nil) -> Bool {
         let sameLiteral: (String) -> Bool = {
             $0.caseInsensitiveCompare(address) == .orderedSame
         }
-        if sameLiteral(name) || addresses.candidates.contains(where: sameLiteral) {
-            return true
+        if let knownUUID = hostUUID, let reportedUUID = serverInfo?.uniqueID {
+            return knownUUID == reportedUUID
         }
-        guard let knownUUID = hostUUID, let reportedUUID = serverInfo?.uniqueID else {
-            return false
-        }
-        return knownUUID == reportedUUID
+        return sameLiteral(name) || addresses.candidates.contains(where: sameLiteral)
     }
 
     /// A record for a machine discovery just found. Unpaired, not manually
@@ -78,7 +36,8 @@ extension HostRecord {
     /// The host's own uuid decides it when both sides have one, since that is
     /// the only key that survives a machine changing every address it has.
     /// Failing that, a record answering on the same address and port is the
-    /// same machine.
+    /// same machine, unless both sides have a uuid and they differ: a router
+    /// hands an address one PC gave up to the next one that asks.
     public static func index(matching discovered: DiscoveredHost,
                              in records: [HostRecord]) -> Int? {
         if let uuid = discovered.hostUUID,
@@ -86,36 +45,66 @@ extension HostRecord {
             return index
         }
         return records.firstIndex { record in
-            record.port == discovered.port && record.addresses.identifying.contains(discovered.host)
+            guard record.hostUUID == nil || discovered.hostUUID == nil else { return false }
+            return record.port == discovered.port
+                && record.addresses.identifying.contains(discovered.host)
         }
     }
 
-    /// Folds a discovery result into this record. Returns whether anything
-    /// changed.
+    /// Brings this record up to date with what its machine advertises. Returns
+    /// whether anything changed.
     ///
-    /// A manual record's name is the user's, so discovery fills its blanks and
-    /// touches nothing else. Any other record tracks the host's name and
-    /// addresses while the protocol port remains fixed.
+    /// The advertisement is live, so it replaces what is stored: a LAN address
+    /// the machine no longer has gives way to one it does. A stored global IPv6
+    /// address is cleared only by an advertisement known to be complete. A
+    /// machine that isn't advertising here at all keeps everything, because
+    /// away from home its global addresses are the ones that work.
+    ///
+    /// A name comes from here only until the host has reported its own. After
+    /// that ``absorb(serverInfo:respondingAddress:mac:)`` keeps it.
     @discardableResult
     public mutating func apply(_ discovered: DiscoveredHost) -> Bool {
         let original = self
         if hostUUID == nil {
             hostUUID = discovered.hostUUID
         }
-        // Which slot an address belongs in is decided by the address: a v6
-        // literal goes in `ipv6`, never the LAN slot.
-        let found = HostAddresses(discovered: discovered)
-        if addresses.local == nil {
-            addresses.local = found.local
+        func isAdvertised(_ address: String?) -> Bool {
+            address.map(discovered.addresses.contains) ?? false
         }
-        if let ipv6 = found.ipv6 {
-            addresses.ipv6 = ipv6
-        }
-        if !manuallyAdded {
-            name = discovered.name
-            if let local = found.local {
+        // The address that answered leads when it is IPv4, then the others in
+        // the order discovery ranked them. A stored IPv4 address gives way to
+        // an IPv6 one only once the advertisement is complete, & an IPv6 one
+        // gives way to any IPv4: the two arrive separately after a new lease.
+        let lan = ([discovered.host] + discovered.addresses)
+            .filter { HostDiscovery.globalUnicastIPv6($0) == nil }
+        if let local = lan.first(where: { !$0.contains(":") }) {
+            if !isAdvertised(addresses.local) || addresses.local?.contains(":") == true {
                 addresses.local = local
             }
+        } else if let local = lan.first, !isAdvertised(addresses.local),
+                  discovered.addressesAreComplete || addresses.local == nil {
+            addresses.local = local
+        }
+        // A PC with privacy addresses advertises several. Keeping the one on
+        // record while it is still good stops the file changing for nothing.
+        if let ipv6 = discovered.ipv6 ?? HostDiscovery.globalUnicastIPv6(discovered.host),
+           !isAdvertised(addresses.ipv6) {
+            addresses.ipv6 = ipv6
+        }
+        if discovered.addressesAreComplete {
+            let isGone: (String) -> Bool = {
+                HostDiscovery.globalUnicastIPv6($0) != nil && !isAdvertised($0)
+            }
+            if let ipv6 = addresses.ipv6, isGone(ipv6) {
+                addresses.ipv6 = nil
+            }
+            addresses.aliases.removeAll(where: isGone)
+            if let last = addresses.lastKnownGood, isGone(last), last != addresses.manual {
+                addresses.lastKnownGood = addresses.local ?? addresses.manual ?? addresses.ipv6
+            }
+        }
+        if !manuallyAdded, reportedName == nil {
+            name = discovered.name
         }
         return self != original
     }
@@ -174,13 +163,16 @@ extension HostRecord {
         // when its WAN stops being publicly reachable, and keeping the last
         // good address then would send every remote attempt somewhere dead.
         addresses.remote = serverInfo.externalIP.flatMap { $0.isEmpty ? nil : $0 }
-        // The host advertises its own name in serverinfo; an address makes a
-        // poor label beside it. Adopt the reported name when the record has no
-        // real one yet, meaning it is empty or still just one of the host's own
-        // addresses (a host added by IP). A name Bonjour or the user gave stands.
-        if let hostname = serverInfo.hostname, !hostname.isEmpty,
-           name.isEmpty || addresses.candidates.contains(name) {
-            name = hostname
+        // The host's own name for itself is the label, and renaming the PC
+        // renames the row. One the user gave a host stands: that is a manual
+        // record whose name is neither an address nor what the host called
+        // itself last time.
+        if let hostname = serverInfo.hostname, !hostname.isEmpty {
+            if name.isEmpty || !manuallyAdded || name == reportedName
+                || addresses.candidates.contains(name) {
+                name = hostname
+            }
+            reportedName = hostname
         }
         return self != original
     }

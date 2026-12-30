@@ -159,8 +159,16 @@ public enum DiagnosticCode: String, Sendable {
     /// A host that was failing, or not yet checked, answered: where and how
     /// fast. Also the address a launch probe settled on.
     case hostAnswered = "HOST-017"
+    /// A different PC answered at an address this host used to have. The answer
+    /// was ignored and the host's pairing kept.
+    case answerFromOtherMachine = "HOST-018"
     /// macOS denied local network access.
     case localNetworkDenied = "HOST-020"
+    /// The system's Bonjour service dropped the browse. It is reopened after
+    /// 1 to 10 seconds.
+    case discoveryInterrupted = "HOST-021"
+    /// The Discoverable or Not answering list changed: what it holds now.
+    case discoveredHostsChanged = "HOST-022"
     /// Pairing failed.
     case pairingFailed = "HOST-040"
     /// Pairing succeeded.
@@ -173,8 +181,8 @@ public enum DiagnosticCode: String, Sendable {
     case hostUnpairedOnRemoval = "HOST-051"
     /// Stored hosts that discovery saved without a pairing were dropped.
     case hostStoreDroppedStale = "HOST-060"
-    /// A discovered host was folded into an existing record at another address.
-    case hostStoreFoldedAddress = "HOST-061"
+    /// A stored host's addresses were brought in line with what it advertises.
+    case hostStoreAddressesUpdated = "HOST-061"
     /// Two paired records describe the same machine; the older one was kept.
     case hostStoreMergedPaired = "HOST-062"
     /// The client identity is ready to present.
@@ -449,13 +457,16 @@ public enum DiagnosticCode: String, Sendable {
              .hostProtocolMismatch,
              .clientPathChanged,
              .hostAnswered,
+             .answerFromOtherMachine,
              .localNetworkDenied,
+             .discoveryInterrupted,
+             .discoveredHostsChanged,
              .pairingFailed,
              .pairingSucceeded,
              .pairingRevoked,
              .hostUnpairedOnRemoval,
              .hostStoreDroppedStale,
-             .hostStoreFoldedAddress,
+             .hostStoreAddressesUpdated,
              .hostStoreMergedPaired,
              .identityReady,
              .identityUnavailable,

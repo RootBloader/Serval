@@ -20,6 +20,45 @@ import Testing
                                         now: "9c1d4e77-6a02-4f18-b0d3-77e1c2a45f90"))
     }
 
+    /// The router gave an offline PC's address to another PC running Caracal.
+    /// Its answer is about itself. Reading it as a reinstall threw away the
+    /// pairing of a PC that was only asleep.
+    @Test func anotherPCAtTheSameAddressIsNotProof() {
+        let record = Self.paired(uuid: "uuid-1")
+        var answer = Self.serverInfo(uuid: "uuid-2", pairStatus: 0)
+        answer.hostname = "OTHER-PC"
+        #expect(record.source(of: answer, authenticated: false) == .otherMachine)
+        #expect(record.revocation(from: answer, authenticated: false) == nil)
+    }
+
+    /// Two PCs can share a name. One that is known to be on the network, or on
+    /// the list, under that uuid is not this one reinstalled.
+    @Test func aPCKnownElsewhereIsNotThisOneReinstalled() {
+        let record = Self.paired(uuid: "uuid-1")
+        let answer = Self.serverInfo(uuid: "uuid-2", pairStatus: 0)
+        #expect(record.source(of: answer, authenticated: false) == .reinstalled)
+        #expect(record.source(of: answer, authenticated: false, isKnownElsewhere: true)
+                == .otherMachine)
+    }
+
+    /// A host with a name of its own on the list is still recognized by what
+    /// the PC called itself last time.
+    @Test func aReinstalledHostIsRecognizedByTheNameItReported() {
+        var record = Self.paired(uuid: "uuid-1")
+        record.name = "Basement"
+        record.reportedName = "gaming-pc"
+        #expect(record.source(of: Self.serverInfo(uuid: "uuid-2", pairStatus: 0),
+                              authenticated: false) == .reinstalled)
+    }
+
+    /// The pinned certificate settles it, whatever the names say.
+    @Test func anAnswerOverThePinnedCertificateIsAlwaysTheSamePC() {
+        let record = Self.paired(uuid: "uuid-1")
+        var answer = Self.serverInfo(uuid: "uuid-2", pairStatus: 1)
+        answer.hostname = "RENAMED-PC"
+        #expect(record.source(of: answer, authenticated: true) == .reinstalled)
+    }
+
     /// The reinstall that keeps the host's certificate but clears its paired
     /// clients: TLS still succeeds, and the answer itself says no.
     @Test func aTLSAnswerSayingPairStatusZeroIsProof() {
@@ -96,6 +135,6 @@ import Testing
     static func serverInfo(uuid: String, pairStatus: Int) -> ServerInfo {
         ServerInfo(state: "SUNSHINE_SERVER_FREE", appVersion: "7.1.431.0", gfeVersion: nil,
                    pairStatus: pairStatus, serverCodecModeSupport: 259,
-                   uniqueID: uuid)
+                   uniqueID: uuid, hostname: "GAMING-PC")
     }
 }

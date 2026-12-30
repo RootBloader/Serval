@@ -55,11 +55,9 @@ import Testing
         let merged = try await store.merge(discovered: [
             DiscoveredHost(name: "gamepc", host: "192.168.1.43", port: 47989)
         ])
-        #expect(merged.records.count == 1)
-        #expect(merged.records[0].name == "Gaming Rig")
-        #expect(merged.records[0].manuallyAdded)
-        // Matched, so it is not also offered as something to discover.
-        #expect(merged.discoverable.isEmpty)
+        #expect(merged.count == 1)
+        #expect(merged[0].name == "Gaming Rig")
+        #expect(merged[0].manuallyAdded)
     }
 
     @Test func mergeDedupsAgainstKnownHostUUIDAndFillsBlanks() async throws {
@@ -82,18 +80,15 @@ import Testing
         let merged = try await store.merge(discovered: [
             DiscoveredHost(name: "gamepc", host: "10.0.0.5", port: 47989, hostUUID: uuid)
         ])
-        #expect(merged.records.count == 1)
-        #expect(merged.records[0].name == "Gaming Rig")
-        #expect(merged.records[0].port == 9411)
-        #expect(merged.records[0].addresses.local == "10.0.0.5")
-        #expect(merged.records[0].id == manual.id)
-        #expect(merged.discoverable.isEmpty)
+        #expect(merged.count == 1)
+        #expect(merged[0].name == "Gaming Rig")
+        #expect(merged[0].port == 9411)
+        #expect(merged[0].addresses.local == "10.0.0.5")
+        #expect(merged[0].id == manual.id)
     }
 
     /// A machine on the network that nothing is stored for is something to
-    /// pair with, not something to keep. It comes back as a record so the UI
-    /// can show it and pair it, and the file it is not in stays the file it is
-    /// not in.
+    /// pair with, not something to keep.
     @Test func aHostNothingIsStoredForStaysOutOfTheFile() async throws {
         let directory = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -109,37 +104,11 @@ import Testing
         let merged = try await store.merge(discovered: [
             DiscoveredHost(name: "gamepc", host: "192.168.1.45", port: 47989)
         ])
-        #expect(merged.records == [manual])
-        #expect(merged.discoverable.count == 1)
-
-        let found = try #require(merged.discoverable.first)
-        #expect(found.name == "gamepc")
-        #expect(found.addresses.local == "192.168.1.45")
-        #expect(found.port == 9411)
-        #expect(found.pairState == .unpaired)
-        #expect(!found.manuallyAdded)
+        #expect(merged == [manual])
 
         let reopened = HostStore(directory: directory)
         try await reopened.load()
         #expect(await reopened.all() == [manual])
-    }
-
-    /// The same machine advertised twice in one batch is one row, which used to
-    /// be true only because the first copy had already been appended to the
-    /// stored list.
-    @Test func twoAdvertisementsForOneMachineAreOneDiscoverableRow() async throws {
-        let directory = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-
-        let store = HostStore(directory: directory)
-        let merged = try await store.merge(discovered: [
-            DiscoveredHost(name: "gamepc", host: "192.168.1.45", port: 47989),
-            DiscoveredHost(name: "gamepc", host: "192.168.1.45",
-                           ipv6: "2001:db8:1:1::1", port: 47989)
-        ])
-        #expect(merged.records.isEmpty)
-        #expect(merged.discoverable.count == 1)
-        #expect(merged.discoverable[0].addresses.ipv6 == "2001:db8:1:1::1")
     }
 
     /// Pairing is what writes a host down. The record handed back by discovery
@@ -149,10 +118,9 @@ import Testing
         defer { try? FileManager.default.removeItem(at: directory) }
 
         let store = HostStore(directory: directory)
-        let merged = try await store.merge(discovered: [
-            DiscoveredHost(name: "gamepc", host: "192.168.1.45", port: 47989)
-        ])
-        var found = try #require(merged.discoverable.first)
+        var found = HostRecord(discovered: DiscoveredHost(name: "gamepc", host: "192.168.1.45"))
+        #expect(found.pairState == .unpaired)
+        #expect(!found.manuallyAdded)
         found.pairState = .paired
         found.pinnedServerCertDER = Data([0xCA, 0xFE])
         try await store.upsert(found)
@@ -162,36 +130,11 @@ import Testing
         let records = await reopened.all()
         #expect(records == [found])
 
-        // And the next pass recognizes it rather than offering it again.
+        // And the next pass recognizes it.
         let again = try await reopened.merge(discovered: [
             DiscoveredHost(name: "gamepc", host: "192.168.1.45", port: 47989)
         ])
-        #expect(again.discoverable.isEmpty)
-        #expect(again.records[0].id == found.id)
-        #expect(again.records[0].pairState == .paired)
-    }
-
-    /// Discovery files a LAN address and nothing else.
-    ///
-    /// This used to assert the opposite: a STUN lookup ran during the browse and
-    /// its answer became the host's remote address. That answer is this Mac's
-    /// own exit address, which is the host's only while the two share a LAN with
-    /// no tunnel in the way. A VPN on this Mac made it the VPN's exit node, and
-    /// the record then aimed every remote attempt there. The host's serverinfo
-    /// is the only source now.
-    @Test func discoveryFilesNoRemoteAddress() async throws {
-        let directory = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let store = HostStore(directory: directory)
-        try await store.load()
-
-        let result = try await store.merge(discovered: [
-            DiscoveredHost(name: "GAME-PC", host: "192.168.1.43", port: 9411)
-        ])
-
-        #expect(result.discoverable.count == 1)
-        #expect(result.discoverable[0].addresses.local == "192.168.1.43")
-        #expect(result.discoverable[0].addresses.remote == nil)
+        #expect(again == [found])
     }
 
     /// The rows an older build left behind: saved for every machine discovery
@@ -265,113 +208,90 @@ import Testing
         #expect(await store.all().count == 1)
     }
 
-    /// A host added by name, meeting itself advertised as an address.
-    ///
-    /// Nothing matches the two: the advertisement carries no uuid, and "game-pc"
-    /// is not the string "192.168.1.43", so the machine arrives as a discoverable
-    /// row beside the host it already is. The probe that follows learns the uuid,
-    /// and `claim` is what acts on it.
-    @Test func claimFoldsADiscoveredRowIntoTheHostThatOwnsItsUUID() async throws {
+    /// A host added by name, meeting itself advertised as an address. The two
+    /// share no text, so the uuid a probe learned is what joins them.
+    @Test func anIdentifiedAdvertisementUpdatesTheHostAddedByName() async throws {
         let directory = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
 
         let uuid = "5A8B2C1D-0000-4000-8000-1234567890AB"
-        let typedIn = HostRecord(name: "game-pc",
-                                 hostUUID: uuid,
+        let typedIn = HostRecord(name: "game-pc", hostUUID: uuid,
                                  addresses: HostAddresses(manual: "game-pc"),
-                                 port: 47989,
-                                 pairState: .paired,
-                                 pinnedServerCertDER: Data([0xCA, 0xFE]),
+                                 pairState: .paired, pinnedServerCertDER: Data([0xCA, 0xFE]),
                                  manuallyAdded: true)
         let store = HostStore(directory: directory)
         try await store.upsert(typedIn)
 
-        // What Bonjour makes of the same machine, and what a probe then taught it.
-        let merged = try await store.merge(discovered: [
-            DiscoveredHost(name: "GAME-PC", host: "192.168.1.43",
-                           ipv6: "2001:db8:1:1::1", port: 47989)
+        // Nobody has asked this one who it is, so it says nothing about the host.
+        let unasked = try await store.merge(discovered: [
+            DiscoveredHost(name: "GAME-PC", host: "192.168.1.43")
         ])
-        #expect(merged.discoverable.count == 1)
-        var row = try #require(merged.discoverable.first)
-        row.hostUUID = uuid
-        row.mac = "AA:BB:CC:DD:EE:FF"
+        #expect(unasked == [typedIn])
 
-        let owner = try #require(try await store.claim(row))
-        #expect(owner.id == typedIn.id)
-        // The pairing is untouched and the addresses are now the record's.
-        #expect(owner.pairState == .paired)
-        #expect(owner.pinnedServerCertDER == Data([0xCA, 0xFE]))
-        #expect(owner.name == "game-pc")
-        #expect(owner.addresses.manual == "game-pc")
-        #expect(owner.addresses.local == "192.168.1.43")
-        #expect(owner.addresses.ipv6 == "2001:db8:1:1::1")
-        #expect(owner.mac == "AA:BB:CC:DD:EE:FF")
-
-        // Still one record, and the fold reached the file.
+        try await store.merge(discovered: [
+            DiscoveredHost(name: "GAME-PC", host: "192.168.1.43", ipv6: "2001:db8:1:1::1",
+                           hostUUID: uuid)
+        ])
         let reopened = HostStore(directory: directory)
         try await reopened.load()
-        #expect(await reopened.all().count == 1)
-
-        // And the address it learned is what keeps the row from coming back on
-        // the next pass, uuid or no uuid.
-        let again = try await reopened.merge(discovered: [
-            DiscoveredHost(name: "GAME-PC", host: "192.168.1.43",
-                           ipv6: "2001:db8:1:1::1", port: 47989)
-        ])
-        #expect(again.discoverable.isEmpty)
-        #expect(again.records[0].id == typedIn.id)
+        let records = await reopened.all()
+        #expect(records.count == 1)
+        let host = try #require(records.first)
+        #expect(host.id == typedIn.id)
+        #expect(host.pairState == .paired)
+        #expect(host.pinnedServerCertDER == Data([0xCA, 0xFE]))
+        #expect(host.name == "game-pc")
+        #expect(host.addresses.manual == "game-pc")
+        #expect(host.addresses.local == "192.168.1.43")
+        #expect(host.addresses.ipv6 == "2001:db8:1:1::1")
     }
 
-    /// A machine nothing is stored for stays something to pair with. Claiming
-    /// it must not write it down, which is the whole point of the discoverable
-    /// list being held in memory.
-    @Test func claimLeavesAMachineNothingIsStoredForAlone() async throws {
+    /// A PC that was given another address keeps one LAN address on record, the
+    /// one it has. The old one used to stay as an alias, and be asked forever.
+    @Test func aNewLeaseReplacesTheOldAddress() async throws {
         let directory = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
 
-        let mine = HostRecord(name: "game-pc",
-                              hostUUID: "5A8B2C1D-0000-4000-8000-1234567890AB",
-                              addresses: HostAddresses(manual: "game-pc"),
-                              manuallyAdded: true)
         let store = HostStore(directory: directory)
-        try await store.upsert(mine)
-
-        let stranger = HostRecord(name: "SOMEONE-ELSES-PC",
-                                  hostUUID: "0000FFFF-0000-4000-8000-BA9876543210",
-                                  addresses: HostAddresses(local: "10.20.30.40"))
-        #expect(try await store.claim(stranger) == nil)
-        // A row that has not been probed yet has no uuid to claim it by, and an
-        // address match is not good enough to fold a machine into a pairing.
-        #expect(try await store.claim(HostRecord(name: "unprobed")) == nil)
-        #expect(await store.all() == [mine])
+        try await store.upsert(HostRecord(name: "game-pc", hostUUID: "uuid-1",
+                                          addresses: HostAddresses(local: "192.168.1.10"),
+                                          pairState: .paired))
+        let records = try await store.merge(discovered: [
+            DiscoveredHost(name: "GAME-PC", host: "192.168.1.43", hostUUID: "uuid-1")
+        ])
+        #expect(records[0].addresses.candidates == ["192.168.1.43"])
     }
 
-    @Test func claimKeepsASecondAddressAsAnAlias() async throws {
+    /// The router gave an offline PC's address to another one. The newcomer's
+    /// advertisement must not rewrite the record of the PC that left.
+    @Test func anotherPCAtAStoredAddressLeavesTheRecordAlone() async throws {
         let directory = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
 
-        let uuid = "5A8B2C1D-0000-4000-8000-1234567890AB"
-        let stored = HostRecord(name: "game-pc",
-                                hostUUID: uuid,
-                                addresses: HostAddresses(local: "192.168.1.10",
-                                                         manual: "game-pc"),
-                                pairState: .paired,
-                                manuallyAdded: true)
+        let stored = HostRecord(name: "GAME-PC", hostUUID: "uuid-1",
+                                addresses: HostAddresses(local: "192.168.1.43"),
+                                pairState: .paired)
         let store = HostStore(directory: directory)
         try await store.upsert(stored)
-
-        let secondInterface = HostRecord(name: "GAME-PC",
-                                         hostUUID: uuid,
-                                         addresses: HostAddresses(local: "192.168.1.43"))
-        let owner = try #require(try await store.claim(secondInterface))
-        #expect(owner.addresses.local == "192.168.1.10")
-        #expect(owner.addresses.aliases == ["192.168.1.43"])
-
-        let nextPass = try await store.merge(discovered: [
-            DiscoveredHost(name: "GAME-PC", host: "192.168.1.43", port: 47989)
+        let records = try await store.merge(discovered: [
+            DiscoveredHost(name: "OTHER-PC", host: "192.168.1.43", hostUUID: "uuid-2")
         ])
-        #expect(nextPass.discoverable.isEmpty)
-        #expect(nextPass.records.count == 1)
+        #expect(records == [stored])
+    }
+
+    /// Typing in the address of a new PC must not land on the host that used to
+    /// have it.
+    @Test func anAddressBelongsToWhoeverAnswersThere() {
+        let host = HostRecord(name: "GAME-PC", hostUUID: "uuid-1",
+                              addresses: HostAddresses(local: "192.168.1.43"))
+        func info(_ uuid: String?) -> ServerInfo {
+            ServerInfo(state: nil, appVersion: "7.1.431.0", gfeVersion: nil, pairStatus: 0,
+                       serverCodecModeSupport: 0, uniqueID: uuid)
+        }
+        #expect(host.matches(address: "192.168.1.43"))
+        #expect(host.matches(address: "192.168.1.43", serverInfo: info(nil)))
+        #expect(host.matches(address: "game-pc.example.com", serverInfo: info("uuid-1")))
+        #expect(!host.matches(address: "192.168.1.43", serverInfo: info("uuid-2")))
     }
 
     @Test func removeDeletesRecord() async throws {
@@ -428,8 +348,8 @@ import Testing
         let discovered = DiscoveredHost(name: "gamepc", host: "192.168.1.43", port: 47989,
                                         hostUUID: "5A8B2C1D-0000-4000-8000-1234567890AB")
         let merged = try await store.merge(discovered: [discovered])
-        #expect(merged.records.count == 1)
-        #expect(merged.records[0].prefersYUV444)
+        #expect(merged.count == 1)
+        #expect(merged[0].prefersYUV444)
     }
 }
 

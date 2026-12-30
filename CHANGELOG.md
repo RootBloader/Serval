@@ -4,6 +4,18 @@ What changes in each version of Serval, newest first.
 
 ## [Unreleased]
 
+- Hosts show up as soon as they answer. Serval waited 5 seconds before listing a PC that has both IPv4 & IPv6, & one PC that was asleep or had no IPv6 address kept every other PC off the list for as long as it was there. Each PC is now listed by itself, usually in under a second.
+- The host list follows the network while it's open. A PC that shuts down, goes to sleep or changes its name or address is updated without reopening the window, & one that announces itself before Caracal has finished starting is listed when it's ready.
+- A host's addresses follow what the PC has now. Turning IPv6 off on the router left the old IPv6 address on the host's page for good, & a new address from the router was filed beside the old one instead of replacing it.
+- A PC that takes over an offline host's old IP address no longer unpairs that host. Serval read the other PC's answer as the host reinstalled. The answer is now ignored, & the new PC can be added at that address.
+- One lost reply doesn't take a host offline. It takes two in a row, about 1 second apart.
+- A short Wi-Fi drop leaves the host list alone. Hosts keep their rows & status for up to 10 seconds while this Mac has no network, & for 5 seconds after it wakes. They used to read as offline, or leave the list, on the first failed check.
+- Rows slide & fade as PCs come & go, & a host's status fades to the new one. Both used to jump. Reduce Motion turns this off.
+- Opening Serval goes straight to the host's page. The Checking card waits half a second, so a PC that answers in under 0.1 seconds doesn't flash a spinner first.
+- A host that was reached from outside or over IPv6 goes back to its local address within 30 seconds of being on the same network again. It stayed on the slower route, at the lower bitrate for streaming away from home, until it next went offline.
+- Discovery recovers by itself when macOS restarts its Bonjour service or Local Network access is turned on. With that access off, an empty list says so & links to the setting, instead of "Looking for hosts" forever.
+- A PC under Not answering can be selected to see what to check, & hidden from its right-click menu until it answers. The explanation was cut off in the sidebar.
+
 ## [1.12.0] - 2026-12-29
 
 - Serval has a new look, Serval Black: graphite with gold. The app icon is a closer crop of the cat, drawn in gold. Buttons, switches & selections are gold instead of orange. The selected host keeps its status color, on a small dark disc.

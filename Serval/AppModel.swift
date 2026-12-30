@@ -88,26 +88,29 @@ final class AppModel {
     /// added by hand or by being paired with, and it stays until it is removed.
     private(set) var hosts: [HostRecord] = []
 
-    /// Hosts Bonjour can see that nothing is saved for. In memory only, for
-    /// as long as they keep advertising. Pairing with one saves it and moves it
-    /// into ``hosts``; walking out of range takes it off the list, which is the
-    /// point (a PC seen once should not become a permanent
-    /// entry in the host list).
+    /// Hosts on the network that nothing is saved for. In memory only, for as
+    /// long as they answer. Pairing with one saves it and moves it into
+    /// ``hosts``. ``HostPresence`` holds the rules.
     private(set) var discoverable: [HostRecord] = []
 
-    /// Machines advertising Caracal that nothing on this Mac can connect to.
-    ///
-    /// Not rows: they have no address to stream to or pair with. The sidebar
-    /// reports them as a condition of the network, because the fix is a router
-    /// or firewall setting rather than anything about the host or this app.
-    private(set) var unreachableAdvertisements: [DiscoveredHost] = []
+    /// Machines advertising Caracal that have never answered. There is nothing
+    /// to stream to or pair with yet, and the fix is usually a router or
+    /// firewall setting, which selecting one explains.
+    private(set) var unanswered: [HostRecord] = []
 
-    /// The last thing the browser said. Bonjour speaks only when its results
-    /// change, so without this a host removed while it is still advertising
-    /// would not be seen again until the next launch.
-    private var lastDiscovered: [DiscoveredHost] = []
+    /// Whether macOS is refusing Serval the local network, learned from the
+    /// Bonjour browse or from a probe. An empty list means nothing while it is.
+    var isLocalNetworkBlocked: Bool {
+        isBrowseBlocked || statuses.values.contains(.networkBlocked)
+    }
+    private(set) var isBrowseBlocked = false
+
+    @ObservationIgnored private var presence = HostPresence()
 
     private(set) var statuses: [HostRecord.ID: HostStatus] = [:]
+    /// Whether the saved list has been read. Until then an empty list is only
+    /// one that hasn't loaded.
+    private(set) var hasLoadedHosts = false
     private(set) var storeLoadFailure: String?
     private(set) var identityFailure: String?
 
@@ -212,15 +215,21 @@ final class AppModel {
     private var probeGenerations: [HostRecord.ID: UInt64] = [:]
     private let refreshClock = ContinuousClock()
     private var lastProbeAt: [HostRecord.ID: ContinuousClock.Instant] = [:]
-    /// Watches this Mac's own default path while the refresh loop runs. The
-    /// failure backoff reads a probe miss as evidence about the host, and it
-    /// cannot tell that evidence from this Mac having no network of its own.
-    /// See ``noteClientPath(status:interfaces:)``.
+    private var lastAnswerAt: [HostRecord.ID: ContinuousClock.Instant] = [:]
+    /// Misses in a row, for ``HostPollPolicy/forgives(misses:sinceAnswer:)``.
+    private var missCounts: [HostRecord.ID: Int] = [:]
+    /// Hosts Bonjour had news of, and when to stop asking them more often.
+    private var watchedUntil: [HostRecord.ID: ContinuousClock.Instant] = [:]
+    /// When every address of a host was last asked, not only the known one.
+    private var lastFullRaceAt: [HostRecord.ID: ContinuousClock.Instant] = [:]
+    /// Watches this Mac's own default path while the refresh loop runs. A probe
+    /// miss reads as evidence about the host, and it looks the same when this
+    /// Mac is the one with no network.
+    /// See ``noteClientPath(isUsable:interfaces:)``.
     private var pathWatch: NWPathMonitor?
-    /// The last path report, as its status and sorted interface names. The
-    /// monitor's first report only lands here: it describes the path the
-    /// launch pass is already probing on, not a change.
-    private var lastPathSeen: (status: NWPath.Status, interfaces: [String])?
+    /// What ``pathWatch`` has said, and whether a miss counts yet.
+    private var clientPath: ClientPath?
+    private var lastWokeAt: ContinuousClock.Instant?
     /// Hosts currently answering only through the unpinned TLS fallback. The
     /// transport problem is logged when a host enters this set, not on every
     /// otherwise-successful serverinfo poll.
@@ -243,7 +252,11 @@ final class AppModel {
     var probing: Set<HostRecord.ID> { Set(inFlightProbes.keys) }
 
     /// Every row the sidebar shows, saved and merely visible alike.
-    var allHosts: [HostRecord] { hosts + discoverable }
+    var allHosts: [HostRecord] { hosts + discoverable + unanswered }
+
+    /// Everything being polled: the rows, and the machines Bonjour can see that
+    /// have not earned one.
+    private var tracked: [HostRecord] { hosts + presence.pollable }
 
     var selectedHost: HostRecord? {
         allHosts.first { $0.id == selectedHostID }
@@ -326,6 +339,14 @@ final class AppModel {
         .host(status(for: host), isPaired: host.pairState == .paired)
     }
 
+    /// The status for the window, where a host that hasn't been asked yet is
+    /// about to be. Two labels in the first moments of a launch say no more
+    /// than one.
+    func displayStatus(for host: HostRecord) -> ConnectionStatus {
+        let status = connectionStatus(for: host)
+        return status == .unknown ? .checking : status
+    }
+
     // MARK: - Lifecycle
 
     /// Begins startup without waiting on it, creating the shared task on the
@@ -366,6 +387,8 @@ final class AppModel {
         } catch {
             storeLoadFailure = "Could not read the host list at ~/Library/Application Support/Serval. \(error.localizedDescription)"
         }
+        hasLoadedHosts = true
+        watchForWake()
 
         do {
             identity = try await ClientIdentity.loadOrCreate(store: identityStore)
@@ -385,9 +408,7 @@ final class AppModel {
         // and the Stream tab opens that folder, so there is nothing left to hand
         // anywhere.
 
-        if selectedHostID == nil {
-            selectedHostID = allHosts.first?.id
-        }
+        adopt(hosts)
     }
 
     /// Bonjour browsing, which runs while the host list is on screen.
@@ -395,8 +416,8 @@ final class AppModel {
         guard discoveryTask == nil else { return }
         let stream = discovery.start()
         discoveryTask = Task { [weak self] in
-            for await found in stream {
-                await self?.absorb(found)
+            for await snapshot in stream {
+                await self?.absorb(snapshot)
             }
         }
     }
@@ -407,112 +428,143 @@ final class AppModel {
         discoveryTask = nil
     }
 
-    private func absorb(_ found: [DiscoveredHost]) async {
-        let appeared = found.filter { fresh in
-            !lastDiscovered.contains { existing in
-                (fresh.hostUUID != nil && fresh.hostUUID == existing.hostUUID)
-                    || (fresh.host == existing.host && fresh.port == existing.port)
-            }
+    /// Takes in what Bonjour can see now. Asks new machines who they are
+    /// without waiting on the answers: a PC that is asleep must not hold back
+    /// news about the others.
+    private func absorb(_ snapshot: DiscoverySnapshot) async {
+        let blocked = snapshot.state == .blocked
+        if isBrowseBlocked != blocked {
+            isBrowseBlocked = blocked
         }
-        lastDiscovered = found
-        do {
-            let result = try await store.merge(discovered: found)
-            hosts = result.records
-            discoverable = carryForward(result.discoverable)
-            // One entry per advertised name. The sidebar keys its rows on the
-            // name, and one machine advertising from two interfaces arrives as
-            // two entries with the same name.
-            var unresolvedNames = Set<String>()
-            let unresolved = result.unresolved.filter { unresolvedNames.insert($0.name).inserted }
-            if unreachableAdvertisements.map(\.name) != unresolved.map(\.name) {
-                // Worth one line when the set changes, and only then: the
-                // browse re-fires on every unrelated network change and this
-                // would otherwise repeat for as long as the AP stays isolated.
-                for host in unresolved where !unreachableAdvertisements.contains(host) {
-                    ServalLog.failure(.addressResolutionFailed,
-                                    "\(host.name) is advertising Caracal but refused every connection")
-                }
-            }
-            unreachableAdvertisements = unresolved
-            // A row that has gone away takes its verdict with it, rather than
-            // leaving a status keyed to an id nothing shows any more.
-            let live = Set(allHosts.map(\.id))
-            statuses = statuses.filter { live.contains($0.key) }
-            for (id, session) in wakeSessions where !live.contains(id) {
-                session.deadlineTask?.cancel()
-                wakeSessions[id] = nil
-            }
-            for (id, task) in inFlightProbes where !live.contains(id) {
-                task.cancel()
-                inFlightProbes[id] = nil
-                probeGenerations[id] = nil
-            }
-            lastProbeAt = lastProbeAt.filter { live.contains($0.key) }
-            unpinnedFallbackHosts.formIntersection(live)
-            missingMACLogged.formIntersection(live)
-            clients = clients.filter { live.contains($0.key.hostID) }
-            pollClients = pollClients.filter { live.contains($0.key.hostID) }
-            // A machine that stops advertising takes its row with it, and the
-            // selection has to come off it rather than leaving the pane
-            // describing something that is no longer in the list.
-            reconcileSelection()
-            if selectedHostID == nil {
-                selectedHostID = allHosts.first?.id
-            }
-            // Bonjour is the cheapest wake-up signal available. Probe a host
-            // when it appears or re-advertises while not online; single-flight
-            // coalescing keeps concurrent deliveries from piling up.
-            let matches: (HostRecord, DiscoveredHost) -> Bool = { host, seen in
-                (seen.hostUUID != nil && seen.hostUUID == host.hostUUID)
-                    || host.addresses.identifying.contains(seen.host)
-            }
-            await probe(allHosts.filter { host in
-                if statuses[host.id] == nil { return true }
-                if appeared.contains(where: { matches(host, $0) }) { return true }
-                switch statuses[host.id] {
-                case .online:
-                    return false
-                default:
-                    return found.contains(where: { matches(host, $0) })
-                }
-            })
-        } catch {
-            identityFailure = "Could not read the host list. \(error.localizedDescription)"
+        // The browse is being reopened, and what it last said still stands.
+        guard snapshot.state != .interrupted else { return }
+        let ask = presence.ingest(snapshot.hosts, at: refreshClock.now)
+        for id in ask {
+            watchedUntil[id] = refreshClock.now.advanced(by: HostPollPolicy.watchWindow)
+        }
+        publishPresence()
+        await mergeIdentified()
+        guard activeStream == nil else { return }
+        for host in tracked where ask.contains(host.id) {
+            Task { await refresh(host, force: true) }
         }
     }
 
-    /// Hands each freshly built discoverable row the identity of the row it
-    /// replaces.
+    /// Files the live addresses of every identified machine under the host it
+    /// is, and asks a host again when that changes how it can be reached.
     ///
-    /// Bonjour re-announces whenever anything on the network changes, and a
-    /// record minted from an announcement carries a new `id`. Taking that at
-    /// face value would drop the sidebar's selection, throw away the host's
-    /// status dot, and forget what a probe had just learned about it, every
-    /// time an unrelated machine appeared. Same machine, same row: the id, the
-    /// uuid, and the addresses the probe earned stay, and the announcement
-    /// supplies the name, port and LAN address, exactly as it does for a saved
-    /// record.
-    private func carryForward(_ found: [HostRecord]) -> [HostRecord] {
-        found.map { fresh in
-            guard let existing = discoverable.first(where: { known in
-                if let left = known.hostUUID, let right = fresh.hostUUID { return left == right }
-                return known.port == fresh.port && known.addresses.intersects(fresh.addresses)
-            }) else { return fresh }
-
-            var carried = existing
-            carried.name = fresh.name
-            carried.hostUUID = carried.hostUUID ?? fresh.hostUUID
-            carried.addresses.local = fresh.addresses.local ?? carried.addresses.local
-            carried.addresses.ipv6 = fresh.addresses.ipv6 ?? carried.addresses.ipv6
-            return carried
+    /// Only when there is something new to file. A host reached over a VPN
+    /// reports that address as its LAN one, and filing the same advertisement
+    /// over it again on every poll would rewrite `hosts.json` each time.
+    private func mergeIdentified() async {
+        let identified = presence.identified
+        let state = MergeState(identified: identified, storedUUIDs: hosts.map(\.hostUUID))
+        guard !identified.isEmpty, state != lastMerge else { return }
+        lastMerge = state
+        let before = Dictionary(hosts.map { ($0.id, $0.addresses) }, uniquingKeysWith: { first, _ in first })
+        do {
+            adopt(try await store.merge(discovered: identified))
+        } catch {
+            identityFailure = "Could not save the host list. \(error.localizedDescription)"
+            return
         }
+        for host in hosts {
+            guard let old = before[host.id], old != host.addresses else { continue }
+            lastFullRaceAt[host.id] = nil
+            if activeStream == nil, status(for: host).serverInfo == nil {
+                Task { await refresh(host, force: true) }
+            }
+        }
+    }
+
+    /// What ``mergeIdentified()`` last worked from.
+    private struct MergeState: Equatable {
+        var identified: [DiscoveredHost]
+        var storedUUIDs: [String?]
+    }
+    @ObservationIgnored private var lastMerge: MergeState?
+
+    /// Takes a new stored list, and brings along everything derived from it.
+    private func adopt(_ records: [HostRecord]) {
+        // `@Observable` invalidates on the write, not on the value, so writing
+        // an identical list on every poll would rebuild the sidebar for a host
+        // that had said the same thing as last time.
+        if hosts != records {
+            hosts = records
+        }
+        settleOwnership()
+        publishPresence()
+    }
+
+    private func settleOwnership() {
+        let answering = statuses.compactMap { $0.value.serverInfo == nil ? nil : $0.key }
+        presence.settleOwnership(among: hosts, answering: Set(answering))
+    }
+
+    /// Brings the rows on screen in line with ``presence``, and lets go of
+    /// everything held for a machine nothing tracks any more.
+    private func publishPresence() {
+        let rows = presence.discoverable(holding: pairingAttempt?.hostID)
+        let silent = presence.unanswered(at: refreshClock.now, besides: hosts)
+        func names(_ hosts: [HostRecord]) -> String {
+            hosts.isEmpty ? "none" : hosts.map(\.name).joined(separator: ", ")
+        }
+        if names(discoverable) != names(rows) || names(unanswered) != names(silent) {
+            ServalLog.event(.discoveredHostsChanged,
+                            "discoverable: \(names(rows)); advertising without answering: \(names(silent))")
+        }
+        if discoverable != rows {
+            discoverable = rows
+        }
+        if unanswered != silent {
+            unanswered = silent
+        }
+        forgetUntracked()
+        reconcileSelection()
+        if selectedHostID == nil {
+            selectedHostID = allHosts.first?.id
+        }
+    }
+
+    /// Takes a machine off the Not answering list until it answers.
+    func hideUntilItAnswers(_ host: HostRecord) {
+        presence.hide(host.id)
+        publishPresence()
+    }
+
+    @ObservationIgnored private var lastTracked: Set<HostRecord.ID> = []
+
+    private func forgetUntracked() {
+        let live = Set(tracked.map(\.id)).union(discoverable.map(\.id))
+        guard live != lastTracked else { return }
+        lastTracked = live
+        if statuses.keys.contains(where: { !live.contains($0) }) {
+            statuses = statuses.filter { live.contains($0.key) }
+        }
+        for (id, session) in wakeSessions where !live.contains(id) {
+            session.deadlineTask?.cancel()
+            wakeSessions[id] = nil
+        }
+        for (id, task) in inFlightProbes where !live.contains(id) {
+            task.cancel()
+            inFlightProbes[id] = nil
+        }
+        // `probeGenerations` is kept: a machine that comes back has its old id,
+        // and a number used twice would let a cancelled probe speak for it.
+        lastProbeAt = lastProbeAt.filter { live.contains($0.key) }
+        lastAnswerAt = lastAnswerAt.filter { live.contains($0.key) }
+        missCounts = missCounts.filter { live.contains($0.key) }
+        lastFullRaceAt = lastFullRaceAt.filter { live.contains($0.key) }
+        watchedUntil = watchedUntil.filter { live.contains($0.key) }
+        unpinnedFallbackHosts.formIntersection(live)
+        missingMACLogged.formIntersection(live)
+        clients = clients.filter { live.contains($0.key.hostID) }
+        pollClients = pollClients.filter { live.contains($0.key.hostID) }
     }
 
     // MARK: - Refresh
 
     private static let schedulerTick = Duration.seconds(1)
-    private static let selectedPollInterval = Duration.seconds(3)
-    private static let otherPollInterval = Duration.seconds(10)
     private static let wakePollInterval = Duration.seconds(2)
     /// How long wake polling stays at the fast 2s cadence: the whole reply
     /// deadline plus one minute past it.
@@ -578,12 +630,16 @@ final class AppModel {
     /// is a baseline rather than a change to act on.
     private func startPathWatch() {
         guard pathWatch == nil else { return }
+        var path = ClientPath(at: refreshClock.now)
+        // Opening the lid shows the window & wakes the Mac in either order.
+        if let lastWokeAt { path.woke(at: lastWokeAt) }
+        clientPath = path
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
-            let status = path.status
+            let isUsable = path.status == .satisfied
             let interfaces = path.availableInterfaces.map(\.name).sorted()
             Task { @MainActor [weak self] in
-                self?.noteClientPath(status: status, interfaces: interfaces)
+                self?.noteClientPath(isUsable: isUsable, interfaces: interfaces)
             }
         }
         monitor.start(queue: DispatchQueue(label: "com.rootbloader.serval.path-watch"))
@@ -593,66 +649,71 @@ final class AppModel {
     private func stopPathWatch() {
         pathWatch?.cancel()
         pathWatch = nil
-        lastPathSeen = nil
+        clientPath = nil
+    }
+
+    /// Asks every host again when the Mac wakes, and gives Wi-Fi time to
+    /// rejoin before a miss counts.
+    private func watchForWake() {
+        Task { [weak self] in
+            let wakes = NSWorkspace.shared.notificationCenter
+                .notifications(named: NSWorkspace.didWakeNotification).map { _ in () }
+            for await _ in wakes {
+                guard let self else { return }
+                let now = self.refreshClock.now
+                self.lastWokeAt = now
+                self.clientPath?.woke(at: now)
+                guard self.refreshTask != nil, self.activeStream == nil else { continue }
+                Task { await self.askEveryHostAgain() }
+            }
+        }
+    }
+
+    private func askEveryHostAgain() async {
+        lastFullRaceAt.removeAll()
+        await dropAllPollConnections()
+        await probe(tracked, force: true)
     }
 
     /// Acts on a change to this Mac's own network path.
     ///
-    /// The failure backoff treats a probe miss as evidence about the host, and
-    /// usually it is. Undocking makes the same misses out of nothing: a probe
-    /// sent while the Mac has no route at all leaves the row on "Offline" with
-    /// the next retry up to 30 seconds out while Wi-Fi comes up underneath it.
-    /// A path change voids the old evidence: the failure counts reset and every
-    /// host not already online is asked now, the same bypass a wake or a fresh
-    /// advertisement gets.
-    ///
-    /// Online hosts are left on their cadence: the selected one is asked
-    /// within two seconds anyway, and a host whose address moved with the
-    /// path falls into the full candidate race on its next poll.
-    private func noteClientPath(status: NWPath.Status, interfaces: [String]) {
-        // NWPath lists an interface once per route through it; one name each.
-        let unique = interfaces.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
-        let previous = lastPathSeen
-        lastPathSeen = (status, unique)
-        guard let previous,
-              previous.status != status || previous.interfaces != unique else { return }
+    /// While the path is gone the list stands still; see ``ClientPath``. Once it
+    /// is back, or has moved to another interface, a host may be nearer or
+    /// farther than the address it last answered on. So every host is asked
+    /// again, at every address, over new connections.
+    private func noteClientPath(isUsable: Bool, interfaces: [String]) {
+        guard var path = clientPath else { return }
+        let now = refreshClock.now
+        let previous = path.interfaces
+        let change = path.report(isUsable: isUsable, interfaces: interfaces, at: now)
+        clientPath = path
         func list(_ names: [String]) -> String {
             names.isEmpty ? "none" : names.joined(separator: ", ")
         }
-        let names = "\(list(previous.interfaces)) -> \(list(unique))"
-        guard status == .satisfied else {
-            ServalLog.event(.clientPathChanged,
-                            "this Mac's network path changed (\(status), \(names)); nothing to ask until it is satisfied")
+        switch change {
+        case .none:
             return
-        }
-        guard activeStream == nil else {
-            // The same reason `refreshDueState` stands down: the stream owns
-            // the network story while it runs, and `refreshNow` at its end is
-            // the full pass this change would have asked for.
+        case .lost:
             ServalLog.event(.clientPathChanged,
-                            "this Mac's network path changed (satisfied, \(names)) during a stream; the host list is not polled until it ends")
-            return
-        }
-        let stale = allHosts.filter { host in
-            switch self.status(for: host) {
-            case .online: false
-            default: true
+                            "this Mac has no network (\(list(previous)) -> \(list(path.interfaces))); hosts keep their status for \(ClientPath.outageGrace.components.seconds) seconds")
+        case .changed(let outage):
+            // The outage says nothing about the hosts, so none of it counts as
+            // their silence.
+            missCounts.removeAll()
+            lastAnswerAt = lastAnswerAt.mapValues { min($0.advanced(by: outage), now) }
+            presence.networkReturned(at: now)
+            let names = "\(list(previous)) -> \(list(path.interfaces))"
+            guard activeStream == nil else {
+                // The same reason `refreshDueHosts` stands down: the stream owns
+                // the network story while it runs, and `refreshNow` at its end is
+                // the full pass this change would have asked for.
+                ServalLog.event(.clientPathChanged,
+                                "this Mac's network path changed (\(names)) during a stream; the host list is not polled until it ends")
+                return
             }
-        }
-        guard !stale.isEmpty else {
             ServalLog.event(.clientPathChanged,
-                            "this Mac's network path changed (satisfied, \(names)); every host is already online")
-            Task { [weak self] in
-                await self?.dropAllPollConnections()
-            }
-            return
-        }
-        ServalLog.event(.clientPathChanged,
-                        "this Mac's network path changed (satisfied, \(names)); reprobing \(stale.map(\.name).joined(separator: ", "))")
-        Task { [weak self] in
-            guard let self else { return }
-            await self.dropAllPollConnections()
-            await self.probe(stale, force: true)
+                            "this Mac's network path changed (\(names)); asking every host again")
+            Task { [weak self] in await self?.askEveryHostAgain() }
         }
     }
 
@@ -660,14 +721,21 @@ final class AppModel {
     /// be stale, such as returning from a stream.
     func refreshNow() async {
         guard activeStream == nil else { return }
-        await probe(allHosts, force: true)
+        await probe(tracked, force: true)
     }
 
     /// Starts background probes for hosts whose polling cadence has elapsed.
     private func refreshDueHosts() {
         guard activeStream == nil, streamTeardown == nil else { return }
         let now = refreshClock.now
-        for host in allHosts {
+        // Two of the list's rules are about time passing, so they are applied
+        // on the tick rather than when something arrives.
+        if !isSilenceExcused {
+            presence.prune(at: now, holding: pairingAttempt?.hostID)
+        }
+        publishPresence()
+        Task { await mergeIdentified() }
+        for host in tracked {
             guard inFlightProbes[host.id] == nil else { continue }
             let isDue: Bool
             if let last = lastProbeAt[host.id] {
@@ -683,6 +751,11 @@ final class AppModel {
         }
     }
 
+    /// Whether a miss may be this Mac's doing rather than the host's.
+    private var isSilenceExcused: Bool {
+        clientPath?.excusesSilence(at: refreshClock.now) ?? false
+    }
+
     private func probeInterval(for host: HostRecord) -> Duration {
         if let session = wakeSessions[host.id], refreshClock.now < session.watchUntil {
             return Self.wakePollInterval
@@ -690,8 +763,14 @@ final class AppModel {
         switch status(for: host) {
         case .unknown, .checking:
             return .zero
+        case .online where missCounts[host.id, default: 0] > 0:
+            return HostPollPolicy.retryInterval
         case .online, .unreachable, .networkBlocked:
-            return host.id == selectedHostID ? Self.selectedPollInterval : Self.otherPollInterval
+            if let until = watchedUntil[host.id], refreshClock.now < until {
+                return HostPollPolicy.watchedInterval
+            }
+            return host.id == selectedHostID
+                ? HostPollPolicy.selectedInterval : HostPollPolicy.otherInterval
         }
     }
 
@@ -722,16 +801,16 @@ final class AppModel {
         probeGenerations[host.id] = generation
         let task = Task<Void, Never> { [weak self] in
             guard let self else { return }
-            await self.performRefresh(hostID: host.id, fallbackHost: host,
-                                      dropConnections: force, generation: generation)
+            await self.performRefresh(hostID: host.id, dropConnections: force,
+                                      generation: generation)
         }
         inFlightProbes[host.id] = task
         await task.value
     }
 
     /// Runs one `/serverinfo` probe attempt for `hostID` under `generation`.
-    private func performRefresh(hostID: HostRecord.ID, fallbackHost: HostRecord,
-                                dropConnections: Bool, generation: UInt64) async {
+    private func performRefresh(hostID: HostRecord.ID, dropConnections: Bool,
+                                generation: UInt64) async {
         defer {
             if probeGenerations[hostID] == generation {
                 inFlightProbes[hostID] = nil
@@ -746,7 +825,7 @@ final class AppModel {
         }
         guard !Task.isCancelled, probeGenerations[hostID] == generation else { return }
 
-        let host = allHosts.first(where: { $0.id == hostID }) ?? fallbackHost
+        guard let host = tracked.first(where: { $0.id == hostID }) else { return }
         if statuses[host.id] == nil {
             statuses[host.id] = .checking
         }
@@ -760,8 +839,13 @@ final class AppModel {
         let wasNetworkBlocked = previousStatus == .networkBlocked
         let wasChecking = previousStatus == .checking || previousStatus == .unknown
         let wasUsingUnpinnedFallback = unpinnedFallbackHosts.contains(host.id)
+        let isQuiet = wasFailing || wasUsingUnpinnedFallback || isSilenceExcused
 
-        let candidates = host.addresses.probeOrder
+        // A machine with no stored record is asked at everything it advertises
+        // now. It may have two network adapters, and a record holds one LAN
+        // address.
+        let candidates = presence.contains(hostID)
+            ? presence.addresses(for: hostID) : host.addresses.probeOrder
         guard !candidates.isEmpty else {
             if !wasFailing {
                 ServalLog.failure(.addressResolutionFailed, "\(host.name) has no address on record")
@@ -775,13 +859,20 @@ final class AppModel {
         let sawCertificateRejection = OSAllocatedUnfairLock(initialState: false)
         let sawProtocolMismatch = OSAllocatedUnfairLock(initialState: (host: Int?.none, expected: 0))
         let sawListener = OSAllocatedUnfairLock(initialState: false)
+        let sawOtherMachine = OSAllocatedUnfairLock(initialState: (name: String, address: String)?.none)
 
         let pinnedProbe: @Sendable (String) async -> ServerInfo? = { [weak self] address in
             guard let self else { return nil }
             let client = await self.pollClient(for: host, at: address)
             let timeout = Self.pollTimeout(for: address)
             do {
-                return try await client.serverInfo(timeout: timeout)
+                let info = try await client.serverInfo(timeout: timeout)
+                if await self.isOtherMachine(info, than: host,
+                                             authenticated: host.pinnedServerCertDER != nil) {
+                    sawOtherMachine.withLock { $0 = (info.hostname ?? "Another PC", address) }
+                    return nil
+                }
+                return info
             } catch {
                 let taskWasCancelled = Task.isCancelled
                 if reachedAListener(error) {
@@ -798,8 +889,7 @@ final class AppModel {
                    (underlying as? URLError)?.code == .cancelled {
                     sawCertificateRejection.withLock { $0 = true }
                 }
-                if !wasFailing, !wasUsingUnpinnedFallback,
-                   isWorthReporting(error, taskWasCancelled: taskWasCancelled) {
+                if !isQuiet, isWorthReporting(error, taskWasCancelled: taskWasCancelled) {
                     ServalLog.failure(.addressNoTLSAnswer, """
                         \(address) did not answer over TLS: \
                         \(describeProbe(error))
@@ -825,14 +915,33 @@ final class AppModel {
 
         guard !Task.isCancelled, probeGenerations[hostID] == generation else { return }
 
+        let wasRefused = sawCertificateRejection.withLock { $0 }
+            || sawProtocolMismatch.withLock { $0.expected != 0 }
+
+        // With no network of its own, this Mac can't tell a silent host from a
+        // busy one. One miss stays on the books, so the host is asked again in
+        // a second.
+        if isSilenceExcused, !wasRefused, !sawListener.withLock({ $0 }),
+           sawOtherMachine.withLock({ $0 }) == nil {
+            missCounts[hostID] = 1
+            await dropPollConnections(for: hostID)
+            return
+        }
+
+        // One silence is a lost packet or a pooled connection that died. The
+        // status stands while the host is asked again, a second from now, over
+        // a new connection. A refusal is an answer, so it is never waved off.
+        missCounts[hostID, default: 0] += 1
+        if previousStatus.serverInfo != nil, !wasRefused,
+           HostPollPolicy.forgives(
+               misses: missCounts[hostID, default: 0],
+               sinceAnswer: lastAnswerAt[hostID].map { $0.duration(to: refreshClock.now) }) {
+            await dropPollConnections(for: hostID)
+            return
+        }
+
         if host.pinnedServerCertDER != nil {
-            if sawCertificateRejection.withLock({ $0 }), !wasFailing, !wasUsingUnpinnedFallback {
-                ServalLog.failure(.certificateMismatch, """
-                    \(host.name) answered TLS but presented a certificate that is not \
-                    the pinned one, so every request was refused. The host is serving; \
-                    its identity changed. Pair with it again.
-                    """)
-            } else if !wasFailing, !wasUsingUnpinnedFallback {
+            if !wasRefused, !wasFailing, !wasUsingUnpinnedFallback {
                 ServalLog.failure(.addressNoneAnswered, "no address answered for \(host.name) over TLS: \(candidates.joined(separator: ", "))")
             }
         }
@@ -843,7 +952,12 @@ final class AppModel {
                 let client = await self.unpinnedClient(for: host, at: address)
                 let timeout = Self.pollTimeout(for: address)
                 do {
-                    return try await client.serverInfo(timeout: timeout)
+                    let info = try await client.serverInfo(timeout: timeout)
+                    if await self.isOtherMachine(info, than: host, authenticated: false) {
+                        sawOtherMachine.withLock { $0 = (info.hostname ?? "Another PC", address) }
+                        return nil
+                    }
+                    return info
                 } catch {
                     if case NvHTTPError.incompatibleHost(let spoken, let needed) = error {
                         sawProtocolMismatch.withLock { $0 = (spoken, needed) }
@@ -902,6 +1016,20 @@ final class AppModel {
                 "\(host.name) is running a different version of Caracal. It speaks protocol \(spoken) and Serval needs \(mismatch.expected). \(fix)"),
                    for: host.id)
             unpinnedFallbackHosts.remove(host.id)
+            presence.answeredIncompatibly(hostID)
+            publishPresence()
+            return
+        }
+
+        if let other = sawOtherMachine.withLock({ $0 }) {
+            if !wasFailing {
+                ServalLog.failure(.answerFromOtherMachine,
+                                  "\(other.name) answered at \(other.address), an address on record for \(host.name); its answer was ignored")
+            }
+            record(.unreachable(
+                "\(host.name) did not answer. Its last known address, \(other.address), now belongs to \(other.name). Check that \(host.name) is awake and that Caracal is running."),
+                   for: host.id)
+            unpinnedFallbackHosts.remove(host.id)
             return
         }
 
@@ -909,10 +1037,33 @@ final class AppModel {
             ServalLog.failure(.addressResolutionFailed,
                             "\(host.name) did not answer at \(candidates.joined(separator: ", ")) on port \(host.port)")
         }
-        record(.unreachable(
-            "\(host.name) did not answer at \(candidates.joined(separator: ", ")) on port \(host.port). Check that the machine is awake and that Caracal is running."),
+        let places = candidates.joined(separator: ", ")
+        record(.unreachable(presence.hasNeverAnswered(hostID)
+            ? "\(host.name) announces Caracal on this network, but nothing answers at \(places) on port \(host.port). If the PC is on, check the router for client isolation (sometimes called AP isolation or guest mode), then the PC's firewall. If it was just turned off, it leaves this list by itself."
+            : "\(host.name) did not answer at \(places) on port \(host.port). Check that the machine is awake and that Caracal is running."),
                for: host.id)
         unpinnedFallbackHosts.remove(host.id)
+        presence.missed(hostID, holding: pairingAttempt?.hostID)
+        publishPresence()
+    }
+
+    /// Whether an answer came from a PC other than the one a stored host is.
+    ///
+    /// Only a stored host has an identity to protect. A discovered row is
+    /// whatever answers at the address it advertises, and ``HostPresence``
+    /// sorts out two that turn out to be one machine.
+    private func isOtherMachine(_ serverInfo: ServerInfo, than host: HostRecord,
+                                authenticated: Bool) -> Bool {
+        guard !presence.contains(host.id) else { return false }
+        return host.source(of: serverInfo, authenticated: authenticated,
+                           isKnownElsewhere: isKnownElsewhere(serverInfo, besides: host))
+            == .otherMachine
+    }
+
+    private func isKnownElsewhere(_ serverInfo: ServerInfo, besides host: HostRecord) -> Bool {
+        guard let uuid = serverInfo.uniqueID, !uuid.isEmpty else { return false }
+        return hosts.contains { $0.id != host.id && $0.hostUUID == uuid }
+            || presence.hasOtherMachine(uuid: uuid, besides: [host.name, host.reportedName])
     }
 
     nonisolated private static func pollTimeout(for address: String) -> TimeInterval {
@@ -940,11 +1091,24 @@ final class AppModel {
                               authenticated: Bool,
                               for host: HostRecord) async {
         unpinnedFallbackHosts.remove(host.id)
+        missCounts[host.id] = nil
+        lastAnswerAt[host.id] = refreshClock.now
         record(.online(serverInfo), for: host.id)
-        let revocation = host.revocation(from: serverInfo, authenticated: authenticated)
+        let revocation = host.revocation(
+            from: serverInfo, authenticated: authenticated,
+            isKnownElsewhere: isKnownElsewhere(serverInfo, besides: host))
         let mac = await captureMAC(from: serverInfo, respondingAddress: respondingAddress)
-        await file(serverInfo: serverInfo, respondingAddress: respondingAddress,
-                   mac: mac, for: host.id)
+        if presence.contains(host.id) {
+            await fileSighting(host.id, serverInfo: serverInfo,
+                               respondingAddress: respondingAddress, mac: mac)
+            return
+        }
+        if let updated = try? await store.record(serverInfo: serverInfo,
+                                                 respondingAddress: respondingAddress,
+                                                 for: host.id, mac: mac,
+                                                 authenticated: authenticated) {
+            adopt(updated)
+        }
         let latest = allHosts.first(where: { $0.id == host.id }) ?? host
         if latest.pairState == .paired {
             if let storedMAC = latest.mac, !storedMAC.isEmpty {
@@ -987,6 +1151,10 @@ final class AppModel {
     /// meant a host with a LAN address, a global v6 and a typed-in name paid
     /// three connections and three TLS handshakes a poll to learn nothing.
     ///
+    /// The exception is a host that answered the long way round, on its outside
+    /// address or its global IPv6 one. It is asked everywhere again every 30
+    /// seconds; see ``HostPollPolicy/shouldAskEverywhere(known:candidates:sinceLast:)``.
+    ///
     /// Everything else keeps the all-at-once race, which is the path that has
     /// to stay cheap when a machine has moved: walking a stale list in order
     /// costs a connect timeout per dead address, and four addresses would take
@@ -999,13 +1167,17 @@ final class AppModel {
                                  using probe: @escaping @Sendable (String) async -> ServerInfo?)
         async -> HostProbe.Result? {
         if case .online = status(for: host), let known = host.addresses.lastKnownGood,
-           candidates.contains(known) {
+           candidates.contains(known),
+           !HostPollPolicy.shouldAskEverywhere(
+               known: known, candidates: candidates,
+               sinceLast: lastFullRaceAt[host.id].map { $0.duration(to: refreshClock.now) }) {
             if let info = await probe(known) {
                 return HostProbe.Result(address: known, serverInfo: info)
             }
             return await HostProbe.firstResponding(candidates: candidates.filter { $0 != known },
                                                    probe: probe)
         }
+        lastFullRaceAt[host.id] = refreshClock.now
         return await HostProbe.firstResponding(candidates: candidates, probe: probe)
     }
 
@@ -1025,89 +1197,40 @@ final class AppModel {
         }
     }
 
-    /// Collapsing duplicates can retire the record the sidebar had selected.
+    /// Collapsing duplicates can retire the record the sidebar had selected,
+    /// and a row can turn out to be a host that is already stored.
     private func reconcileSelection() {
+        if let selectedHostID, let owner = presence.owner(of: selectedHostID) {
+            self.selectedHostID = owner
+        }
         guard let selectedHostID, !allHosts.contains(where: { $0.id == selectedHostID }) else { return }
         self.selectedHostID = allHosts.first?.id
     }
 
-    /// Files what a host said about itself, into whichever list it lives in.
+    /// Files an answer from a machine Bonjour found.
     ///
-    /// A discovered host is on nobody's disk, so its uuid, its MAC and the
-    /// address that answered are held in memory and travel with the record if
-    /// the user pairs with it. A saved host goes through the store, which
-    /// writes the file and folds together any records the new uuid proves are
-    /// one machine.
-    private func file(serverInfo: ServerInfo, respondingAddress: String,
-                      mac: String?, for id: HostRecord.ID) async {
-        // Both lists are written only when the answer actually changed one.
-        // `@Observable` invalidates on the write, not on the value, so filing
-        // an identical record every couple of seconds rebuilt the sidebar for
-        // a host that had said the same thing as last time.
-        if let index = discoverable.firstIndex(where: { $0.id == id }) {
-            var row = discoverable[index]
-            if row.absorb(serverInfo: serverInfo,
-                          respondingAddress: respondingAddress, mac: mac) {
-                discoverable[index] = row
-            }
-            await foldIntoOwningHost(row)
-            return
+    /// Its uuid is what decides where it belongs. A machine nothing is stored
+    /// for gets a row, in memory. One that is a stored host never shows as a
+    /// second row: its live addresses go to the host's record, and the host is
+    /// asked right away if it was reading as offline.
+    private func fileSighting(_ id: HostRecord.ID, serverInfo: ServerInfo,
+                              respondingAddress: String, mac: String?) async {
+        guard let filed = presence.answered(id, serverInfo: serverInfo,
+                                            at: respondingAddress, mac: mac) else { return }
+        // The same PC under a new name. Its row, status and selection carry on.
+        if filed != id {
+            statuses[filed] = statuses.removeValue(forKey: id)
+            lastAnswerAt[filed] = lastAnswerAt[id]
+            if selectedHostID == id { selectedHostID = filed }
         }
-        let updated = (try? await store.record(serverInfo: serverInfo,
-                                               respondingAddress: respondingAddress,
-                                               for: id, mac: mac)) ?? hosts
-        if hosts != updated {
-            hosts = updated
+        settleOwnership()
+        await mergeIdentified()
+        publishPresence()
+        let owner = presence.owner(of: filed)
+        if activeStream == nil, let host = hosts.first(where: { $0.id == owner }),
+           status(for: host).serverInfo == nil {
+            Task { await refresh(host, force: true) }
         }
-    }
-
-    /// Retires a discovered row that has just proved it is a host already on
-    /// disk.
-    ///
-    /// A Bonjour advertisement carries no uuid, so `HostStore.merge` can match
-    /// a discovery against a stored record by address alone, and a host added
-    /// by name shares no address string with the same machine advertised as
-    /// `192.168.1.43`. It therefore arrives as a row under Discoverable,
-    /// sitting beside the host it already is: once per address it answers on,
-    /// and once per interface it advertises from. The probe that has just run
-    /// is what settles it, since serverinfo carries the uuid the advertisement
-    /// did not, and until now that answer was learned every five seconds and
-    /// dropped. `addHost` has always folded a typed-in address this way; this
-    /// is the same fold on the path discovery takes.
-    ///
-    /// The row's status and the sidebar's selection move to the record that
-    /// owns them, so folding is not something the user has to watch happen.
-    private func foldIntoOwningHost(_ row: HostRecord) async {
-        guard let owner = try? await store.claim(row) else { return }
-        hosts = await store.all()
-        // `store.claim` crosses an actor boundary. Discovery can refresh this
-        // array while it is suspended, so remove the row by its stable id, not
-        // by an index captured before the await.
-        discoverable.removeAll { $0.id == row.id }
-        if let rowStatus = statuses.removeValue(forKey: row.id) {
-            if case .online = rowStatus {
-                record(rowStatus, for: owner.id)
-                lastProbeAt[owner.id] = refreshClock.now
-            } else if statuses[owner.id] == nil {
-                record(rowStatus, for: owner.id)
-            }
-        }
-        if unpinnedFallbackHosts.remove(row.id) != nil {
-            unpinnedFallbackHosts.insert(owner.id)
-        }
-        // The row's id is retired here, so anything still keyed to it would
-        // never be looked up again and never be released either.
-        if let task = inFlightProbes.removeValue(forKey: row.id) {
-            task.cancel()
-        }
-        probeGenerations[row.id] = nil
-        lastProbeAt[row.id] = nil
-        missingMACLogged.remove(row.id)
-        invalidateClients(for: row.id)
-        if selectedHostID == row.id {
-            selectedHostID = owner.id
-        }
-        reconcileSelection()
     }
 
     /// Writes a record to disk and takes it out of the discovered list, which
@@ -1115,8 +1238,7 @@ final class AppModel {
     /// is the only thing that does this.
     private func save(_ record: HostRecord) async throws {
         try await store.upsert(record)
-        hosts = await store.all()
-        discoverable.removeAll { $0.id == record.id }
+        adopt(await store.all())
     }
 
     /// Puts a record back to unpaired after the host itself proved the pairing
@@ -1219,7 +1341,8 @@ final class AppModel {
             // sheet. The handshake finished, so the host has this Mac in its
             // paired list and that certificate is the real one; throwing it
             // away would leave Serval unpaired against a host that is paired.
-            var paired = host
+            // The row's addresses may have changed while the PIN was typed.
+            var paired = allHosts.first(where: { $0.id == host.id }) ?? host
             paired.pairState = .paired
             paired.pinnedServerCertDER = serverCertDER
             // Saving it here is also what makes a host that was only visible on
@@ -1289,9 +1412,15 @@ final class AppModel {
         // a record needs no request. A Bonjour hostname may share no literal
         // with the service advertisement's resolved IP, so ask serverinfo for
         // the host UUID before deciding it is a new machine.
-        let directMatch = matchedHostRecord(for: parsed.host)
+        //
+        // A paired host that is offline settles nothing: the router may have
+        // given its address to the machine being added.
+        var directMatch = matchedHostRecord(for: parsed.host)
         if let existing = directMatch, existing.pairState == .paired {
-            return "\(existing.name) is already added and paired with this Mac, so there's nothing for a jumpstart to do."
+            guard status(for: existing).serverInfo == nil else {
+                return "\(existing.name) is already added and paired with this Mac, so there's nothing for a jumpstart to do."
+            }
+            directMatch = nil
         }
 
         let client = NvHTTPClient(address: HostAddress(host: parsed.host),
@@ -2001,11 +2130,12 @@ final class AppModel {
             selectedHostID = existing.id
             return .readyToPair(existing)
         }
-        if let existing = hosts.first(where: {
+        let atAddress = hosts.first {
             $0.port == port && $0.addresses.candidates.contains(parsed.host)
-        }) {
-            selectedHostID = existing.id
-            return .rejected("\(existing.name) is already added at that address.")
+        }
+        if let atAddress, status(for: atAddress).serverInfo != nil {
+            selectedHostID = atAddress.id
+            return .rejected("\(atAddress.name) is already added at that address.")
         }
 
         // Ask the address who it is before anything exists to duplicate, and
@@ -2020,17 +2150,29 @@ final class AppModel {
         do {
             info = try await probe.serverInfo(timeout: Self.enteredAddressTimeout)
         } catch {
+            if let atAddress {
+                selectedHostID = atAddress.id
+                return .rejected("\(atAddress.name) is already added at that address, and isn't answering.")
+            }
             return .rejected(Self.describeManualAdd(error, host: parsed.host, port: port))
         }
 
+        // A saved host that is offline may have had this address before the
+        // router gave it to the PC that just answered.
+        if let atAddress, !isOtherMachine(info, than: atAddress, authenticated: false) {
+            selectedHostID = atAddress.id
+            return .rejected("\(atAddress.name) is already added at that address.")
+        }
+
         if let uniqueID = info.uniqueID,
-           let index = discoverable.firstIndex(where: { $0.hostUUID == uniqueID }) {
+           let known = discoverable.first(where: { $0.hostUUID == uniqueID }),
+           let row = presence.file(address: parsed.host, for: known.id) {
             // The same machine, reached by an address its advertisement did not
             // carry. File the address on the row that is already on screen and
             // go and pair it; still nothing written to disk.
-            discoverable[index].addresses.absorb(parsed.host)
-            selectedHostID = discoverable[index].id
-            return .readyToPair(discoverable[index])
+            publishPresence()
+            selectedHostID = row.id
+            return .readyToPair(row)
         }
 
         if let uniqueID = info.uniqueID,
@@ -2077,11 +2219,8 @@ final class AppModel {
     /// Forgets a saved host: the record, its pairing, and the pinned
     /// certificate.
     ///
-    /// The machine itself is still out there advertising, so removing it puts
-    /// it straight back under Discoverable, ready to pair again. It used to
-    /// vanish until the next launch, because Bonjour only speaks when its
-    /// results change and nothing had changed; the last thing it said is
-    /// replayed here instead of waiting for it to say it again.
+    /// A machine that is still answering goes straight back under Discoverable,
+    /// ready to pair again.
     func remove(_ host: HostRecord) async {
         // The PC forgets this Mac too, so it leaves Caracal's Paired Devices
         // instead of staying there as a certificate nothing holds. Sent now,
@@ -2106,22 +2245,12 @@ final class AppModel {
                 }
             }
         }
+        let lastStatus = status(for: host)
         try? await store.remove(id: host.id)
-        statuses[host.id] = nil
-        if let session = wakeSessions.removeValue(forKey: host.id) {
-            session.deadlineTask?.cancel()
-        }
-        if let task = inFlightProbes.removeValue(forKey: host.id) {
-            task.cancel()
-        }
-        probeGenerations[host.id] = nil
-        lastProbeAt[host.id] = nil
-        unpinnedFallbackHosts.remove(host.id)
-        missingMACLogged.remove(host.id)
-        invalidateClients(for: host.id)
-        await absorb(lastDiscovered)
-        if selectedHostID == host.id {
-            selectedHostID = allHosts.first?.id
+        adopt(await store.all())
+        if let row = discoverable.first(where: { $0.hostUUID != nil && $0.hostUUID == host.hostUUID }) {
+            record(lastStatus, for: row.id)
+            Task { await refresh(row, force: true) }
         }
     }
 

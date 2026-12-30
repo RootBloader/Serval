@@ -83,12 +83,10 @@ import Testing
         let directory = try directory()
         let store = HostStore(directory: directory)
         try await store.load()
-        let first = try await store.merge(discovered: [
-            DiscoveredHost(name: "old-name", host: "192.168.1.44", port: 47989, hostUUID: "uuid-3")
-        ])
         // Pairing is what puts it on disk; only then is there a record for the
         // next sighting to update.
-        var paired = try #require(first.discoverable.first)
+        var paired = HostRecord(discovered: DiscoveredHost(
+            name: "old-name", host: "192.168.1.44", hostUUID: "uuid-3"))
         paired.pairState = .paired
         try await store.upsert(paired)
 
@@ -187,37 +185,19 @@ import Testing
 
     // MARK: - Resolved addresses
 
-    /// Regression: a resolved IPv4 address describes itself as
-    /// "192.168.1.42%en0", and a percent sign in a URL host makes
-    /// URLComponents return nil, so every request to a discovered host failed
-    /// as a bad URL. Found against a real Sunshine host during.
-    @Test func resolvedIPv4AddressesDropTheInterfaceZone() throws {
-        let scoped = try #require(IPv4Address("192.168.1.42%en0"))
-        let literal = DiscoveredAddress.literal(.ipv4(scoped))
-
-        #expect(literal == "192.168.1.42")
-        #expect(!literal.contains("%"))
-        #expect(NvHTTPClient.urlHost(literal) == "192.168.1.42")
-
-        var components = URLComponents()
-        components.scheme = "http"
-        components.host = NvHTTPClient.urlHost(literal)
-        components.port = 47989
-        components.path = "/serverinfo"
-        #expect(components.url != nil)
+    /// A percent sign in a URL host makes URLComponents return nil, so an IPv4
+    /// address with an interface name on it made every request to a discovered
+    /// host fail as a bad URL.
+    @Test(arguments: ["192.168.1.42", "10.0.0.8", "fd12:3456::1", "2001:db8::1"])
+    func routableAddressesGetNoInterfaceZone(_ address: String) {
+        #expect(DiscoveredAddress.zoned(address, interfaceIndex: 1) == address)
     }
 
-    @Test func plainIPv4AddressesSurviveUnchanged() throws {
-        let address = try #require(IPv4Address("10.0.0.8"))
-        #expect(DiscoveredAddress.literal(.ipv4(address)) == "10.0.0.8")
-    }
-
-    /// The zone stays on IPv6, where a link-local address cannot be routed
-    /// without it, and the URL host setter escapes the percent itself.
+    /// A link-local address can't be routed without its zone, and the URL host
+    /// setter escapes the percent itself. Interface 1 is lo0 on every Mac.
     @Test func linkLocalIPv6KeepsItsZoneAndStillBuildsAURL() throws {
-        let address = try #require(IPv6Address("fe80::1%en0"))
-        let literal = DiscoveredAddress.literal(.ipv6(address))
-        #expect(literal.contains("%en0"))
+        let literal = try #require(DiscoveredAddress.zoned("fe80::1", interfaceIndex: 1))
+        #expect(literal == "fe80::1%lo0")
 
         var components = URLComponents()
         components.scheme = "http"
@@ -225,7 +205,11 @@ import Testing
         components.port = 47989
         components.path = "/serverinfo"
         let url = try #require(components.url)
-        #expect(url.absoluteString.contains("%25en0"))
+        #expect(url.absoluteString.contains("%25lo0"))
+    }
+
+    @Test func aLinkLocalAddressOnAnInterfaceThatIsGoneIsDropped() {
+        #expect(DiscoveredAddress.zoned("fe80::1", interfaceIndex: 60_000) == nil)
     }
 
     /// A record written by an earlier build has to keep working, pairing and

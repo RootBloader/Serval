@@ -19,6 +19,14 @@ struct HostDetailView: View {
     @State private var crateStatus = CrateDriveStatus()
     @State private var fastlaneStatus = FastlaneStatus()
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// None while a stream closes: the window is resizing then, & drawing two
+    /// cards at once costs it frames.
+    private var motion: Animation? {
+        model.endingHostID == nil && model.activeStream == nil
+            ? HostListMotion.animation(reduceMotion: reduceMotion) : nil
+    }
 
     /// Fastlane's `.notInstalled` is not offline: nothing was asked for.
     /// `.needsApproval` is a helper somebody installed that macOS is holding,
@@ -48,7 +56,7 @@ struct HostDetailView: View {
                     VStack(alignment: .leading, spacing: 22) {
                         HostHero(
                             host: host,
-                            status: model.connectionStatus(for: host),
+                            status: model.displayStatus(for: host),
                             wakeState: model.wakeState(for: host),
                             isConnecting: model.activeStream != nil,
                             isEnding: model.endingHostID == host.id,
@@ -68,7 +76,13 @@ struct HostDetailView: View {
                                 openSettings()
                             })
 
-                        content(for: host)
+                        // Stacked, so the card on its way out doesn't push
+                        // the new one down the page.
+                        ZStack(alignment: .top) {
+                            content(for: host)
+                                .transition(.opacity)
+                        }
+                        .fadesHostChanges(model.detail, of: host.id, animation: motion)
                     }
                     .frame(maxWidth: 880, alignment: .leading)
                     .padding(.horizontal, 30)
@@ -76,8 +90,9 @@ struct HostDetailView: View {
                     .padding(.bottom, 36)
                     .frame(maxWidth: .infinity, alignment: .top)
                 }
-            } else {
-                EmptyNetworkView(addHost: { model.addHostPresented = true })
+            } else if model.hasLoadedHosts {
+                EmptyNetworkView(isBlocked: model.isLocalNetworkBlocked,
+                                 addHost: { model.addHostPresented = true })
                     .padding(30)
             }
         }
@@ -96,13 +111,12 @@ struct HostDetailView: View {
     private func content(for host: HostRecord) -> some View {
         switch model.detail {
         case .noSelection:
-            EmptyNetworkView(addHost: { model.addHostPresented = true })
+            EmptyNetworkView(isBlocked: model.isLocalNetworkBlocked,
+                             addHost: { model.addHostPresented = true })
 
         case .checking:
-            StatusCard(symbol: "arrow.triangle.2.circlepath",
-                       showsProgress: true,
-                       title: "Checking \(host.name)",
-                       message: "Waiting for the first response. Serval will keep checking in the background.")
+            CheckingCard(hostName: host.name)
+                .id(host.id)
 
         case .unpaired:
             StatusCard(symbol: "lock.open.display",
@@ -173,6 +187,29 @@ struct HostDetailView: View {
     }
 }
 
+/// Shown once a first answer is taking a while. A PC on the same network has
+/// answered in under 0.1 seconds, & a spinner that short is only a flash.
+private struct CheckingCard: View {
+    let hostName: String
+    @State private var isLate = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        StatusCard(symbol: "arrow.triangle.2.circlepath",
+                   showsProgress: true,
+                   title: "Checking \(hostName)",
+                   message: "Waiting for the first response. Serval will keep checking in the background.")
+            .opacity(isLate ? 1 : 0)
+            .task {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard !Task.isCancelled else { return }
+                withAnimation(HostListMotion.animation(reduceMotion: reduceMotion)) {
+                    isLate = true
+                }
+            }
+    }
+}
+
 private struct HostHero: View {
     let host: HostRecord
     let status: ConnectionStatus
@@ -189,6 +226,7 @@ private struct HostHero: View {
 
     @State private var symbolPickerPresented = false
     @State private var pendingSymbol: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var endpoint: String {
         let address = host.preferredAddress ?? "No address"
@@ -263,6 +301,8 @@ private struct HostHero: View {
 
                 HStack(spacing: 8) {
                     StatusBadge(status: status)
+                        .fadesHostChanges(status, of: host.id,
+                                          animation: HostListMotion.animation(reduceMotion: reduceMotion))
 
                     if extensionsOffline {
                         ExtensionsOfflineBadge(open: openExtensions)
@@ -979,6 +1019,9 @@ private struct StatusCard<Actions: View>: View {
 
 /// Shown when nothing has been discovered and nothing has been added.
 struct EmptyNetworkView: View {
+    /// macOS is refusing Serval the local network, so the list being empty
+    /// says nothing about which hosts are out there.
+    let isBlocked: Bool
     let addHost: () -> Void
 
     var body: some View {
@@ -986,23 +1029,33 @@ struct EmptyNetworkView: View {
             ZStack {
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
                     .fill(.thinMaterial)
-                Image(systemName: "display")
+                Image(systemName: isBlocked ? "network.slash" : "display")
                     .font(.system(size: 38, weight: .thin))
                     .foregroundStyle(.secondary)
             }
             .frame(width: 82, height: 82)
             .accessibilityHidden(true)
 
-            Text("No hosts on this network")
+            Text(isBlocked ? "macOS is blocking Serval's network access" : "No hosts on this network")
                 .font(.system(size: 18, weight: .semibold))
-            Text("Serval looks for Caracal over Bonjour while this window is open. A host on another subnet, or behind a router that drops mDNS, will not show up here. Add it by address instead.")
+            Text(isBlocked
+                ? "macOS keeps a Local Network switch for each app, & Serval's is off. Turn it on & hosts show up here within 10 seconds. If it already shows on, turn it off & on, then relaunch Serval."
+                : "Serval looks for Caracal over Bonjour while this window is open. A host on another subnet, or behind a router that drops mDNS, will not show up here. Add it by address instead.")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 420)
-            Button("Add host by address", action: addHost)
+            if isBlocked, let url = LocalNetworkAccess.settingsURL {
+                Button("Open Privacy Settings") {
+                    NSWorkspace.shared.open(url)
+                }
                 .buttonStyle(.borderedProminent)
                 .padding(.top, 3)
+            } else {
+                Button("Add host by address", action: addHost)
+                    .buttonStyle(.borderedProminent)
+                    .padding(.top, 3)
+            }
         }
         .padding(34)
         .frame(maxWidth: 540)

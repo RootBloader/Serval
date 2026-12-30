@@ -126,6 +126,11 @@ public enum HostProbe {
         return rank
     }
 
+    /// Whether no other candidate is a better kind of address than this one.
+    static func isBestPath(_ address: String, among candidates: [String]) -> Bool {
+        !candidates.contains { tier($0) < tier(address) }
+    }
+
     /// How much an address is worth waiting for, before the caller's own
     /// order breaks the tie. A LAN address is the fast path and the one the
     /// automatic bitrate is chosen for; a global v6 comes last because on a

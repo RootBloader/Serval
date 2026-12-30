@@ -87,7 +87,7 @@ public actor HostStore {
     /// knows what is actually out there, and it keeps anything discovery
     /// vouched for.
     ///
-    /// - Parameter seen: ids discovery matched this pass, reachable or not.
+    /// - Parameter seen: ids discovery matched this pass.
     /// - Returns: whether anything was dropped.
     private func dropUnpairedDiscoveries(keeping seen: Set<UUID>) -> Bool {
         let stale = records.filter { Self.isUnpairedDiscovery($0) && !seen.contains($0.id) }
@@ -182,55 +182,38 @@ public actor HostStore {
         }
     }
 
-    /// Folds discovery results into the stored list.
+    /// Brings stored hosts up to date with the machines discovery has
+    /// identified, and returns the updated list.
     ///
-    /// Each discovered host is matched against existing records on `hostUUID`
-    /// first, then on (address, port). A match fills blank fields; a manual
-    /// record's name and port are never overwritten, while any other record
-    /// tracks the advertised name, address, and port.
+    /// Each one is matched on `hostUUID` first, then on (address, port) for a
+    /// record that has no uuid yet. See ``HostRecord/apply(_:)`` for what an
+    /// advertisement may change.
     ///
-    /// A host nothing is stored for does not become a stored record here. It
-    /// comes back in ``DiscoveryResult/discoverable``, in memory, and stays
-    /// there: seeing a PC on the network is not a reason to write it down and
-    /// keep it forever, and doing that was how one visit to a friend's Wi-Fi
-    /// left a permanent entry nobody could pair with. Pairing is what saves a
-    /// host; until then this file is not touched.
-    public func merge(discovered: [DiscoveredHost]) throws -> DiscoveryResult {
+    /// A host nothing is stored for is left out: seeing a PC on the network is
+    /// not a reason to write it down and keep it forever, and doing that was
+    /// how one visit to another network left a permanent entry nobody could
+    /// pair with. ``HostPresence`` holds those in memory. Pairing is what saves
+    /// a host.
+    @discardableResult
+    public func merge(discovered: [DiscoveredHost]) throws -> [HostRecord] {
         try loadIfNeeded()
         var changed = false
-        var unknown: [HostRecord] = []
-        var unresolved: [DiscoveredHost] = []
-        // Records discovery vouched for on this pass. Matched before the
-        // reachability guard on purpose: a host whose advertisement did not
-        // resolve is still a host that is there, and letting it fall through to
-        // the sweep below would delete the row for a PC in the next room whose
-        // AP happens to be isolating clients this second.
         var seen = Set<UUID>()
         for host in discovered {
-            if let index = HostRecord.index(matching: host, in: records) {
-                seen.insert(records[index].id)
-            }
-            // An advertisement nothing could connect to has no address to match
-            // on and no address to store, so it never becomes a record. It is
-            // still worth reporting; see `DiscoveryResult.unresolved`.
-            guard host.reachable else {
-                unresolved.append(host)
-                continue
-            }
-            if let index = HostRecord.index(matching: host, in: records) {
-                changed = records[index].apply(host) || changed
-            } else if let index = HostRecord.index(matching: host, in: unknown) {
-                // Two advertisements for one machine in the same batch. They
-                // used to fold together because the first one had already been
-                // appended to `records`; they have to keep folding together
-                // now that it has not.
-                unknown[index].apply(host)
-            } else {
-                unknown.append(HostRecord(discovered: host))
+            guard let index = HostRecord.index(matching: host, in: records) else { continue }
+            seen.insert(records[index].id)
+            let before = records[index].addresses
+            guard records[index].apply(host) else { continue }
+            changed = true
+            if records[index].addresses != before {
+                ServalLog.event(.hostStoreAddressesUpdated, """
+                    \(records[index].name) advertises \(host.addresses.joined(separator: ", ")); \
+                    its record now has \(records[index].addresses.candidates.joined(separator: ", "))
+                    """)
             }
         }
         // Only on a pass that actually heard something. Bonjour reports an empty
-        // set while the browser is still starting and whenever the interface
+        // set while the browse is still starting and whenever the interface
         // moves, and treating that silence as "nothing is out there" would clear
         // the list on every network change.
         if !discovered.isEmpty {
@@ -239,13 +222,7 @@ public actor HostStore {
         if changed {
             try save()
         }
-        // A machine that answered on one pass and is blocked on the next should
-        // read as the host it already is, not as an anonymous blocked
-        // advertisement beside itself. Bonjour hands out the same instance name
-        // either way, so a name already spoken for by a row is dropped here.
-        let named = Set((records + unknown).map(\.name))
-        return DiscoveryResult(records: records, discoverable: unknown,
-                               unresolved: unresolved.filter { !named.contains($0.name) })
+        return records
     }
 
     /// Files away what a host reported about itself and returns the updated
@@ -256,11 +233,23 @@ public actor HostStore {
     /// record typed in as an IP and a record discovered by name are recognized
     /// here as one PC and folded together, keeping whichever half holds the
     /// pairing.
+    ///
+    /// An answer from a different PC at the same address changes nothing.
+    /// Filing it would give the record that PC's uuid, and the fold below would
+    /// then merge two machines and drop one's pairing.
     @discardableResult
     public func record(serverInfo: ServerInfo, respondingAddress: String,
-                       for id: UUID, mac: String? = nil) throws -> [HostRecord] {
+                       for id: UUID, mac: String? = nil,
+                       authenticated: Bool = false) throws -> [HostRecord] {
         try loadIfNeeded()
         guard let index = records.firstIndex(where: { $0.id == id }) else { return records }
+        let isKnownElsewhere = records.contains {
+            $0.id != id && $0.hostUUID != nil && $0.hostUUID == serverInfo.uniqueID
+        }
+        guard records[index].source(of: serverInfo, authenticated: authenticated,
+                                    isKnownElsewhere: isKnownElsewhere) != .otherMachine else {
+            return records
+        }
 
         let changed = records[index].absorb(serverInfo: serverInfo,
                                             respondingAddress: respondingAddress, mac: mac)
@@ -269,43 +258,6 @@ public actor HostStore {
             try save()
         }
         return records
-    }
-
-    /// Hands a discovered row to the stored record that turns out to own it,
-    /// and returns that record. Nil when nothing on disk claims the uuid, which
-    /// is the ordinary case for a machine this Mac has never paired with.
-    ///
-    /// Bonjour advertisements carry no uuid, so ``merge(discovered:)`` can only
-    /// match a discovery against a stored record by address, and a record added
-    /// by name shares no address string with the same machine advertised as
-    /// `192.168.1.43`. The probe that follows is what settles it: serverinfo
-    /// names the machine, and a uuid already on disk means the row is a host
-    /// this Mac keeps, reached at an address its record did not know. Filing
-    /// those addresses here is what lets the caller retire the duplicate row,
-    /// and what stops the same address being typed in again as a new host.
-    ///
-    /// Only addresses and the MAC cross over. The row is unpaired by
-    /// definition, since pairing is what would have written it down, so it
-    /// holds no certificate and no pairing worth keeping.
-    @discardableResult
-    public func claim(_ discovered: HostRecord) throws -> HostRecord? {
-        try loadIfNeeded()
-        guard let uuid = discovered.hostUUID,
-              let index = records.firstIndex(where: { $0.hostUUID == uuid }) else { return nil }
-
-        let original = records[index]
-        records[index].addresses.fillBlanks(from: discovered.addresses)
-        if records[index].mac == nil {
-            records[index].mac = discovered.mac
-        }
-        if records[index] != original {
-            ServalLog.event(.hostStoreFoldedAddress, """
-                \(discovered.name) is \(original.name) at \
-                another address; folding it into the stored record
-                """)
-            try save()
-        }
-        return records[index]
     }
 
     /// Folds records that describe the same machine into one.
@@ -365,6 +317,7 @@ public actor HostStore {
         winner.hostUUID = winner.hostUUID ?? other.hostUUID
         winner.pinnedServerCertDER = winner.pinnedServerCertDER ?? other.pinnedServerCertDER
         winner.iconSymbolName = winner.iconSymbolName ?? other.iconSymbolName
+        winner.reportedName = winner.reportedName ?? other.reportedName
         if winner.pinnedServerCertDER != nil, other.pairState == .paired {
             winner.pairState = .paired
         }

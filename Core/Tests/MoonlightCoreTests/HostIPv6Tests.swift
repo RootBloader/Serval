@@ -44,28 +44,20 @@ import Testing
         return (HostStore(directory: directory), directory)
     }
 
-    @Test func aDiscoveryResultWithBothFamiliesRecordsBoth() async throws {
-        // The test that failed before this package existed.
-        let (store, directory) = store()
-        defer { try? FileManager.default.removeItem(at: directory) }
-
+    @Test func aDiscoveryResultWithBothFamiliesRecordsBoth() {
         let discovered = DiscoveredHost(name: "GAMING-PC", host: "192.168.1.42",
                                         ipv6: "2001:db8:1:1::1", port: 47989)
-        let found = try await store.merge(discovered: [discovered]).discoverable
-        #expect(found.count == 1)
-        #expect(found[0].addresses.local == "192.168.1.42")
-        #expect(found[0].addresses.ipv6 == "2001:db8:1:1::1")
+        let found = HostRecord(discovered: discovered)
+        #expect(found.addresses.local == "192.168.1.42")
+        #expect(found.addresses.ipv6 == "2001:db8:1:1::1")
     }
 
-    @Test func anIPv6OnlyHostDoesNotPutItsAddressInTheLANSlot() async throws {
-        let (store, directory) = store()
-        defer { try? FileManager.default.removeItem(at: directory) }
-
+    @Test func anIPv6OnlyHostDoesNotPutItsAddressInTheLANSlot() {
         let discovered = DiscoveredHost(name: "GAMING-PC", host: "2001:db8:1:1::1",
                                         port: 47989)
-        let found = try await store.merge(discovered: [discovered]).discoverable
-        #expect(found[0].addresses.ipv6 == "2001:db8:1:1::1")
-        #expect(found[0].addresses.local == nil)
+        let found = HostRecord(discovered: discovered)
+        #expect(found.addresses.ipv6 == "2001:db8:1:1::1")
+        #expect(found.addresses.local == nil)
     }
 
     @Test func bothFamiliesForOneServiceStayOneRecordThroughMergeAndApply() async throws {
@@ -73,11 +65,8 @@ import Testing
         defer { try? FileManager.default.removeItem(at: directory) }
 
         // Seen once with v4 only and paired, so there is a stored record for
-        // the second sighting to land on rather than becoming a second row.
-        let first = try await store.merge(discovered: [
-            DiscoveredHost(name: "GAMING-PC", host: "192.168.1.42", port: 47989)
-        ])
-        var paired = try #require(first.discoverable.first)
+        // the second sighting to land on.
+        var paired = HostRecord(discovered: DiscoveredHost(name: "GAMING-PC", host: "192.168.1.42"))
         paired.pairState = .paired
         try await store.upsert(paired)
 
@@ -85,25 +74,16 @@ import Testing
             DiscoveredHost(name: "GAMING-PC", host: "192.168.1.42",
                            ipv6: "2001:db8:1:1::1", port: 47989)
         ])
-        #expect(merged.discoverable.isEmpty)
-        #expect(merged.records.count == 1)
-        #expect(merged.records[0].id == paired.id)
-        #expect(merged.records[0].addresses.local == "192.168.1.42")
-        #expect(merged.records[0].addresses.ipv6 == "2001:db8:1:1::1")
+        #expect(merged.count == 1)
+        #expect(merged[0].id == paired.id)
+        #expect(merged[0].addresses.local == "192.168.1.42")
+        #expect(merged[0].addresses.ipv6 == "2001:db8:1:1::1")
     }
 
-    @Test func anIPv4OnlyHostRecordsExactlyAsItAlwaysDid() async throws {
-        // IPv4 first is deliberate: recording a v6 address beside it must not
-        // change which address gets tried.
-        let (store, directory) = store()
-        defer { try? FileManager.default.removeItem(at: directory) }
-
-        let found = try await store.merge(discovered: [
-            DiscoveredHost(name: "GAMING-PC", host: "192.168.1.42", port: 47989)
-        ]).discoverable
-        #expect(found[0].addresses.local == "192.168.1.42")
-        #expect(found[0].addresses.ipv6 == nil)
-        #expect(found[0].addresses.candidates.first == "192.168.1.42")
+    @Test func anIPv4OnlyHostRecordsOnlyItsIPv4Address() {
+        let found = HostRecord(discovered: DiscoveredHost(name: "GAMING-PC", host: "192.168.1.42"))
+        #expect(found.addresses.candidates == ["192.168.1.42"])
+        #expect(found.addresses.ipv6 == nil)
     }
 
     @Test func recordingIPv6DoesNotChangeWhichAddressIsTriedFirst() {

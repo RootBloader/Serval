@@ -262,21 +262,24 @@ under it stay right. macOS fits highlights above white into SDR itself.
 
 | Code | Condition | Emitted by | Scope |
 |---|---|---|---|
-| `HOST-010` | No address on record answered, or none stored | `AppModel` address resolution, `.absorb` | app |
+| `HOST-010` | No address on record answered, or none stored | `AppModel.refresh` | app |
 | `HOST-011` | One address didn't answer over TLS, with the reason (on the way down only) | `AppModel.refresh` | app |
 | `HOST-012` | No address answered over TLS; lists what was tried; also a launch probe that got no answer | `AppModel.refresh`, `.prepareLaunch` | app |
 | `HOST-013` | An address refused an unpinned TLS connection too | `AppModel.refresh` | app |
 | `HOST-014` | Answers TLS but the stored certificate no longer matches; re-pair | `AppModel.refresh` | app |
 | `HOST-015` | Answers with a different Caracal protocol version | `AppModel.refresh` | app |
-| `HOST-016` | This Mac's network path changed (old -> new interfaces); failing hosts are reprobed | `AppModel.noteClientPath` | app |
+| `HOST-016` | This Mac's network path changed (old -> new interfaces); every host is asked again at every address. Or it has no network, & hosts keep their status for 10 seconds | `AppModel.noteClientPath` | app |
 | `HOST-017` | A failing or unchecked host answered: address, scope, ms. Also the address a Connect settled on | `AppModel.refresh`, `.prepareLaunch` | app |
-| `HOST-020` | macOS denied local network access | `AppModel` | app |
+| `HOST-018` | A different PC answered at an address this host used to have; the answer was ignored & the pairing kept | `AppModel.refresh` | app |
+| `HOST-020` | macOS denied local network access, to a probe or to the Bonjour browse | `AppModel`, `BonjourSession` | app |
+| `HOST-021` | The system's Bonjour service dropped the browse; it's reopened after 1 to 10 seconds | `BonjourSession` | app |
+| `HOST-022` | The Discoverable or Not answering list changed: what each holds now | `AppModel` | app |
 | `HOST-040` | Pairing failed | `AppModel.beginPairing` | app |
 | `HOST-041` | Pairing succeeded | `AppModel.beginPairing` | app |
 | `HOST-050` | A paired host no longer knows this Mac (usually a reinstall) | `AppModel.unpair` | app |
 | `HOST-051` | Removing a host also took this Mac off the host's paired devices, or says why it couldn't | `AppModel.remove` | app |
 | `HOST-060` | Unpaired stored hosts dropped | `HostStore` | app |
-| `HOST-061` | A discovered host folded into a record at another address | `HostStore` | app |
+| `HOST-061` | A stored host's addresses changed to match what it advertises: what it advertises, then what's on record | `HostStore` | app |
 | `HOST-062` | Two paired records were one machine; the older kept | `HostStore` | app |
 | `HOST-070` | Client identity ready | `AppModel` | app |
 | `HOST-071` | Client identity could not be loaded or created | `AppModel` | app |

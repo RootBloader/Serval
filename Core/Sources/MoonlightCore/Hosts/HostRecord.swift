@@ -16,6 +16,10 @@ public struct HostRecord: Codable, Sendable, Hashable, Identifiable {
     /// Display name shown in the host list.
     public var name: String
 
+    /// What the host last called itself. Tells a name that came from the host,
+    /// which follows a rename, from one the user chose, which doesn't.
+    public var reportedName: String?
+
     /// The host's own uuid from its serverinfo response. Nil until first
     /// contact; once set it is the strongest dedup key `HostStore.merge` has,
     /// and the only one that survives a machine changing every address it has.
@@ -98,6 +102,7 @@ extension HostRecord {
         case id, name, hostUUID, addresses, pairState, pinnedServerCertDER, manuallyAdded
         case prefersYUV444
         case mac
+        case reportedName
         case iconSymbolName
     }
 
@@ -112,6 +117,7 @@ extension HostRecord {
         try container.encode(manuallyAdded, forKey: .manuallyAdded)
         try container.encode(prefersYUV444, forKey: .prefersYUV444)
         try container.encodeIfPresent(mac, forKey: .mac)
+        try container.encodeIfPresent(reportedName, forKey: .reportedName)
         try container.encodeIfPresent(iconSymbolName, forKey: .iconSymbolName)
     }
 
@@ -130,6 +136,7 @@ extension HostRecord {
         // Absent until a host's MAC has been captured, and in every record
         // written before wake-on-LAN shipped.
         mac = try container.decodeIfPresent(String.self, forKey: .mac)
+        reportedName = try container.decodeIfPresent(String.self, forKey: .reportedName)
         // Absent until hosts could have their own icon. Nil keeps the icon
         // tied to the current paired/unpaired state.
         iconSymbolName = try container.decodeIfPresent(String.self, forKey: .iconSymbolName)
