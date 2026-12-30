@@ -30,8 +30,8 @@ enum ServalPalette {
 extension ShapeStyle where Self == Color {
     /// Text & symbols on a gold fill, where white is under 2 to 1.
     static var servalOnGold: Color { ServalPalette.color(ServalPalette.ground) }
-    /// Working, connected or finished.
-    static var servalReady: Color { ServalPalette.color(0x5BD778) }
+    /// Working, connected or finished. The green of a macOS window's zoom button.
+    static var servalReady: Color { ServalPalette.color(0x2ABF00) }
     /// Something in progress that needs nothing.
     static var servalInfo: Color { ServalPalette.color(0x7FB7E0) }
     /// Needs a look, or is already recovering.

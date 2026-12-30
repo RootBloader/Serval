@@ -144,11 +144,16 @@ extension View {
 /// vibrant gray into a plain color flashes brighter than either.
 private struct StatusDot: View {
     let color: Color
+    /// Whether the dot sits on the selected row's gold, where the sidebar's gray
+    /// doesn't show. The gray there is the row's dark text, faded.
+    let isOnGold: Bool
 
     var body: some View {
         ZStack {
             ForEach([Color.secondary, .servalReady, .servalWarning], id: \.self) { choice in
-                Circle().fill(choice).opacity(choice == color ? 1 : 0)
+                Circle()
+                    .fill(choice == .secondary && isOnGold ? .servalOnGold.opacity(0.5) : choice)
+                    .opacity(choice == color ? 1 : 0)
             }
         }
     }
@@ -188,16 +193,8 @@ private struct HostRow: View {
 
     var body: some View {
         HStack(spacing: 9) {
-            StatusDot(color: dotColor)
+            StatusDot(color: dotColor, isOnGold: isOnGold)
                 .frame(width: 8, height: 8)
-                // The status colors are made for dark panels: green on gold is
-                // 1.03 to 1. A dark disc under the dot keeps its color readable
-                // on the selected row without moving the text.
-                .background {
-                    if isOnGold {
-                        Circle().fill(.servalOnGold).padding(-3)
-                    }
-                }
             VStack(alignment: .leading, spacing: 1) {
                 Text(host.name)
                     .font(.system(size: 13, weight: .medium))
