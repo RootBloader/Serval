@@ -99,10 +99,35 @@ final class CrateDrive: CrateFileOffering {
     }
 
     static func moduleIsEnabled() async -> Bool {
-        guard let modules = try? await FSClient.shared.installedExtensions else { return false }
-        return modules.contains {
-            $0.bundleIdentifier == CrateDriveWire.moduleIdentifier && $0.isEnabled
-        }
+        await installedModule()?.isEnabled ?? false
+    }
+
+    /// The drive's extension as macOS has it registered, or nil if it hasn't.
+    static func installedModule() async -> FSModuleIdentity? {
+        let modules = (try? await FSClient.shared.installedExtensions) ?? []
+        return modules.first { $0.bundleIdentifier == CrateDriveWire.moduleIdentifier }
+    }
+
+    /// The other copy of Serval whose drive macOS has registered, or nil if it's
+    /// this copy's. Mounting names the extension only by its identifier, so
+    /// Serval can't choose between copies.
+    nonisolated static func otherCopy(registered module: URL,
+                                      app: URL = Bundle.main.bundleURL) -> URL? {
+        // macOS runs a downloaded app that was never moved from a random path,
+        // which never matches the registered one.
+        guard !app.path.contains("/AppTranslocation/") else { return nil }
+        // Serval.app/Contents/Extensions/CrateDrive.appex
+        let owner = module.deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let same = owner.resolvingSymlinksInPath().path
+            .compare(app.resolvingSymlinksInPath().path, options: .caseInsensitive) == .orderedSame
+        return same ? nil : owner
+    }
+
+    /// `~` for the home folder. The sandbox's own idea of home is its container.
+    nonisolated static func displayPath(_ url: URL) -> String {
+        let home = "/Users/\(NSUserName())/"
+        return url.path.hasPrefix(home) ? "~/" + url.path.dropFirst(home.count) : url.path
     }
 
     // MARK: - A stream
@@ -330,10 +355,13 @@ final class CrateDrive: CrateFileOffering {
             mountFailures += 1
             let elapsed = Self.milliseconds(since: started)
             if mountFailures == 1 {
-                let enabled = await Self.moduleIsEnabled()
+                let module = await Self.installedModule()
+                let other = module.flatMap { Self.otherCopy(registered: $0.url) }
                 ServalLog.failure(.crate,
                                   "Crate drive would not mount after \(elapsed) ms: \(Self.describe(error)); "
-                                  + "module \(CrateDriveWire.moduleIdentifier) enabled=\(enabled)")
+                                  + "module \(CrateDriveWire.moduleIdentifier) "
+                                  + "enabled=\(module?.isEnabled ?? false)"
+                                  + (other.map { ", from another copy at \(Self.displayPath($0))" } ?? ""))
             } else {
                 ServalLog.failure(.crate,
                                   "Crate drive still won't mount (attempt \(mountFailures)): "

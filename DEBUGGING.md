@@ -414,7 +414,9 @@ outcome and time.
   build, `extensionKit error 2` over `RBSServiceErrorDomain 1 "Client not
   authorized"` has meant FSKit launched a stray copy of the extension, such as
   one inside an old `.xcarchive`; `log show --predicate 'process ==
-  "fskit_agent"'` shows the path it tried.
+  "fskit_agent"'` shows the path it tried. "from another copy at" names the
+  copy macOS has registered. Delete it & restart: `fskit_agent` can keep
+  trying a deleted copy until then.
 - `CRT-001` "won't unmount": a drive mounted by 1.13.2 or older. Newer ones end
   with Serval & log "exiting so macOS unmounts the drive" to
   `~/Library/Containers/com.rootbloader.serval.CrateFS/Data/tmp/crate-drive.log`.

@@ -79,6 +79,7 @@ struct GetExtensionStatusIntent: AppIntent {
         switch state {
         case .notEnabled: "off"
         case .notInstalled: "not installed"
+        case .otherCopy: "wrong copy"
         case .enabled: "on"
         }
     }

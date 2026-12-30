@@ -172,6 +172,11 @@ private struct CrateDriveRow: View {
                             status.openSystemSettings()
                         }
                         .buttonStyle(.borderedProminent)
+                    case .otherCopy(let app):
+                        Button("Show in Finder") {
+                            NSWorkspace.shared.activateFileViewerSelecting([app])
+                        }
+                        .buttonStyle(.borderedProminent)
                     }
                 }
             }
@@ -248,9 +253,9 @@ private struct CrateStatusPill: View {
             .foregroundStyle(color)
     }
 
-    /// Clipboard-off only rewrites the enabled case. The other two name a
+    /// Clipboard-off only rewrites the enabled case. The others name a
     /// blocker of their own and each has its own button under it, so replacing
-    /// either with "Not ready" would hide the thing to fix first.
+    /// one with "Not ready" would hide the thing to fix first.
     private var readyForClipboard: Bool { clipboardOn || state != .enabled }
 
     private var label: String {
@@ -258,6 +263,7 @@ private struct CrateStatusPill: View {
         switch state {
         case .notEnabled: return "Not enabled"
         case .notInstalled: return "Not installed"
+        case .otherCopy: return "Wrong copy"
         case .enabled: return "On"
         }
     }
@@ -266,7 +272,7 @@ private struct CrateStatusPill: View {
         guard readyForClipboard else { return .servalWarning }
         switch state {
         case .notEnabled: return .secondary
-        case .notInstalled: return .servalWarning
+        case .notInstalled, .otherCopy: return .servalWarning
         case .enabled: return .servalReady
         }
     }
